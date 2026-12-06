@@ -290,6 +290,12 @@ export default function AppShell({
        <button type="button" className="mini-btn" onClick={()=>setMoreOpen(false)} aria-label="Close menu"><X size={13}/></button>
       </div>
       <div className="v2-more-list" role="menu">
+       {isOwner&&(
+        <a href="/review" role="menuitem">
+         <span>Sheet review queue</span>
+         <small>Co-owners</small>
+        </a>
+       )}
        <a href="/first-time-guide.html" role="menuitem">
         <span>First-time user guide</span>
         <small>Help</small>

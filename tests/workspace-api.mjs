@@ -1460,6 +1460,35 @@ sqlite.exec('DELETE FROM request_limits');
 for(let i=0;i<22;i++)sqlite.prepare("INSERT INTO recovery_points VALUES (?,?,?,'manual',0,'{}')").run('old-'+i,owner.id,new Date(i*1000).toISOString());await rec('backup');assert.equal(sqlite.prepare("SELECT count(*) AS n FROM recovery_points WHERE owner=? AND kind='manual'").get(owner.id).n,20);
 // Requests are bounded per account and do not allow further writes once exhausted.
 sqlite.prepare('INSERT OR REPLACE INTO request_limits VALUES (?,?,?)').run(owner.id+':write',Math.floor(Date.now()/60000),120);await act(owner,'company',{name:'Rate denied',contact:''},429);
+
+// Shared co-owner sheet review queue: owner & co-owner share synthetic dataset & decisions; non-co-owner & unauthenticated are denied.
+await build({entryPoints:['app/api/sheet-review/route.ts'],bundle:true,platform:'node',format:'esm',outfile:join(dir,'sheet-review.mjs'),plugins:[{name:'test-db',setup(b){b.onResolve({filter:/^cloudflare:workers$/},()=>({path:'db',namespace:'test'}));b.onLoad({filter:/.*/,namespace:'test'},()=>({contents:'export const env={DB:globalThis.__workspaceTestDB,PILOT_OWNER_EMAIL:"owner@example.test",PILOT_COOWNER_EMAIL:"pilot-start@example.test"};',loader:'js'}))}}]});
+const sheetReview=await import(join(dir,'sheet-review.mjs'));
+const srReq=(u,method='GET',body)=>new Request('https://workspace.example.test/api/sheet-review',{method,headers:{origin:'https://workspace.example.test','Content-Type':'application/json',...(u?{'oai-authenticated-user-id':u.id,'oai-authenticated-user-email':u.email,'oai-authenticated-user-full-name':u.name}:{})},body:body?JSON.stringify(body):undefined});
+assert.equal((await sheetReview.GET(srReq(null))).status,401,'unauthenticated sheet-review GET returns 401');
+assert.equal((await sheetReview.GET(srReq(member))).status,403,'non-co-owner sheet-review GET returns 403');
+assert.equal((await sheetReview.POST(srReq(member,'POST',{action:'loadDataset',contacts:[{'Source tab':'TEST','Source row':'1'}],pipeline:[]}))).status,403,'non-co-owner cannot load review dataset');
+const syntheticContacts=[{'Review reason':'Synthetic duplicate','Source tab':'TEST_TAB','Source row':'1','Source status':'ACTIVE','Industry':'Tech','Company':'Synthetic Co','Suggested company (verify)':'','Contact name':'Pat Test','Phone / Viber':'09000000001','Role / title':'Lead','Email':'pat@synthetic.test','Instructions':'Verify','Notes':'Fixture'}];
+const syntheticPipeline=[{'Source row':'1','Opportunity':'Synthetic Deal','Location / company candidate':'Synthetic Co','Contact / source (not imported)':'Pat Test','Requirement':'Fiber','Size':'1 site','Est. value (PHP)':'1000','Source stage':'Pending','Dopamine stage (review needed)':'','Next step':'Follow up','Owner':'Owner Test','Last update':'Dec 1, 2026','Notes':'Fixture','Review flag':'Synthetic stage mismatch'}];
+assert.equal((await sheetReview.POST(srReq(owner,'POST',{action:'loadDataset',contacts:syntheticContacts,pipeline:syntheticPipeline}))).status,200,'owner can load synthetic dataset into private D1');
+assert.equal((await sheetReview.POST(srReq(member,'POST',{rowId:'c:TEST_TAB:1',decision:'keep',fields:{'Contact name':'Pat Test'}}))).status,403,'non-co-owner sheet-review POST returns 403');
+const srSave1=await sheetReview.POST(srReq(owner,'POST',{action:'decide',rowId:'c:TEST_TAB:1',decision:'keep',fields:{'Contact name':'Pat Test','Company':'Synthetic Co'}}));
+assert.equal(srSave1.status,200,'owner can save sheet-review decision');
+const srReadCo=await sheetReview.GET(srReq(pilotStart));
+assert.equal(srReadCo.status,200,'co-owner can read shared sheet-review dataset and decisions');
+const srReadCoJson=await srReadCo.json();
+assert.equal(srReadCoJson.contacts.length,1,'co-owner receives synthetic contact row from backend');
+assert.equal(srReadCoJson.entries['c:TEST_TAB:1'].decision,'keep','co-owner sees owner decision');
+assert.equal(srReadCoJson.entries['c:TEST_TAB:1'].updatedBy,'Owner Test','entry records who saved');
+const srBadPipe=await sheetReview.POST(srReq(pilotStart,'POST',{action:'decide',rowId:'p:1',decision:'keep',fields:{Opportunity:'Synthetic Deal'}}));
+assert.equal(srBadPipe.status,400,'keeping pipeline row without Dopamine stage is rejected');
+const srSaveCo=await sheetReview.POST(srReq(pilotStart,'POST',{action:'decide',rowId:'p:1',decision:'keep',fields:{Opportunity:'Synthetic Deal','Dopamine stage (review needed)':'Discovery'}}));
+assert.equal(srSaveCo.status,200,'co-owner can save pipeline decision with valid stage');
+const srReadOwner=await (await sheetReview.GET(srReq(owner))).json();
+assert.equal(srReadOwner.entries['p:1'].decision,'keep','owner sees co-owner pipeline decision');
+assert.equal(srReadOwner.entries['p:1'].updatedBy,'Justine','entry records co-owner name');
+console.log('PASS: sheet-review co-owner persistence, access isolation (401/403), and pipeline stage validation.');
+
 console.log('PASS: record scope isolation, cross-record writes denied, owner-only notes, backup ownership, JSON round-trip, stale/confirmed restore, membership preservation, checksum/schema rejection, CSV formula escaping, retention, separate security log, request limits.');
 sqlite.close();await rm(dir,{recursive:true,force:true});
 console.log('PASS: stage migration; lost at all 7 stages; reopening/history; contact warmth; work-role edits; reminder ownership/read/reschedule; member projection; forbidden writes; hidden finances; read-only membership; revocation; stale/origin guards.');
