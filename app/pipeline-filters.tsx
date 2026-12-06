@@ -5,14 +5,14 @@ import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/s
 import type { RecordSort } from '../lib/record-order';
 
 export type PipelineSort = RecordSort | 'due' | 'value';
-type Field = 'owner' | 'company' | 'supplier' | 'role';
+type Field = 'owner' | 'company' | 'supplier' | 'referrer' | 'role';
 type Filters = Record<Field, string> & { sort: PipelineSort };
 type Option = { value: string; label: string };
 const fields: [Field, string, string][] = [
   ['owner', 'Owner', 'All owners'], ['company', 'Company', 'All companies'],
-  ['supplier', 'Supplier', 'All suppliers'], ['role', 'Work role', 'All roles']
+  ['supplier', 'Supplier', 'All suppliers'], ['referrer', 'Referrer', 'All referrers'], ['role', 'Work role', 'All roles']
 ];
-const emptyFields = { owner: '', company: '', supplier: '', role: '' };
+const emptyFields = { owner: '', company: '', supplier: '', referrer: '', role: '' };
 const activeCount = (filters: Filters) => fields.filter(([key]) => filters[key]).length;
 
 export default function PipelineFilters({ value, options, financials, onChange }: {
@@ -40,7 +40,7 @@ export default function PipelineFilters({ value, options, financials, onChange }
     {count > 0 && <span className="crm-filter-count" aria-label={count + ' active filters'}>{count}</span>}
   </button>;
   const controls = <div className="crm-filter-fields">
-    {fields.map(([key, label, all]) => (key !== 'supplier' || options.supplier.length > 0) && <label key={key}>{label}
+    {fields.map(([key, label, all]) => ((key !== 'supplier' && key !== 'referrer') || options[key].length > 0) && <label key={key}>{label}
       <select aria-label={'Pipeline ' + label.toLowerCase()} value={current[key]} onChange={e => update({ ...current, [key]: e.target.value })}>
         <option value="">{all}</option>{options[key].map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
       </select>

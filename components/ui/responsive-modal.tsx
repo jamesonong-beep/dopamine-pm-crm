@@ -1,7 +1,6 @@
 "use client"
 
 import * as React from "react"
-import { useIsMobile } from "@/hooks/use-mobile"
 import {
   Dialog,
   DialogContent,
@@ -9,13 +8,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import {
-  Drawer,
-  DrawerContent,
-  DrawerDescription,
-  DrawerHeader,
-  DrawerTitle,
-} from "@/components/ui/drawer"
 import { cn } from "@/lib/utils"
 
 interface ResponsiveModalProps {
@@ -28,9 +20,6 @@ interface ResponsiveModalProps {
   dismissible?: boolean
 }
 
-/**
- * Accessible shadcn/ui Dialog on desktop (>=768px) and Vaul drag-to-close Drawer on mobile (<768px).
- */
 export function ResponsiveModal({
   open,
   onOpenChange,
@@ -40,59 +29,34 @@ export function ResponsiveModal({
   className,
   dismissible = true,
 }: ResponsiveModalProps) {
-  const isMobile = useIsMobile()
-
-  if (isMobile) {
-    return (
-      <Drawer
-        open={open}
-        onOpenChange={(next) => {
-          if (!dismissible && !next) return
-          onOpenChange(next)
-        }}
-        dismissible={dismissible}
-      >
-        <DrawerContent
-          className={cn(
-            "max-h-[92vh] bg-[#fcf9f2] text-[#302822] border-[#e9dfd2]",
-            className
-          )}
-        >
-          <DrawerHeader className="shrink-0 border-b border-[#e9dfd2] text-left min-w-0">
-            <DrawerTitle className="text-[#302822]">{title}</DrawerTitle>
-            {description && (
-              <DrawerDescription className="text-[#76685e]">
-                {description}
-              </DrawerDescription>
-            )}
-          </DrawerHeader>
-          <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-4 pb-6 pt-3">
-            {children}
-          </div>
-        </DrawerContent>
-      </Drawer>
-    )
-  }
+  const opener = React.useRef<HTMLElement | null>(null)
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        if (!dismissible && !next) return
-        onOpenChange(next)
-      }}
-    >
+    <Dialog open={open} onOpenChange={(next) => {
+      if (dismissible || next) onOpenChange(next)
+    }}>
       <DialogContent
         showCloseButton={dismissible}
+        {...(!description ? { "aria-describedby": undefined } : {})}
+        onOpenAutoFocus={() => {
+          opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+        }}
+        onCloseAutoFocus={(event) => {
+          const target = opener.current
+          opener.current = null
+          if (!target?.isConnected) return
+          event.preventDefault()
+          target.focus({ preventScroll: true })
+        }}
         className={cn(
-          "flex flex-col max-h-[90vh] overflow-hidden sm:max-w-[660px] bg-white text-[#302822] border-[#e9dfd2]",
+          "responsive-modal flex max-h-[90vh] flex-col overflow-hidden bg-white text-[#302822] border-[#e9dfd2] sm:max-w-[660px]",
           className
         )}
       >
         <DialogHeader className="shrink-0 border-b border-[#e9dfd2] pb-3 pr-8 min-w-0">
-          <DialogTitle className="text-[#302822]">{title}</DialogTitle>
+          <DialogTitle className="text-left text-[#302822]">{title}</DialogTitle>
           {description && (
-            <DialogDescription className="text-[#76685e]">
+            <DialogDescription className="text-left text-[#76685e]">
               {description}
             </DialogDescription>
           )}

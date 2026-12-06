@@ -1,9 +1,11 @@
 import {env} from 'cloudflare:workers';
 import {blank,defaultReminderPreference,normalize,type State,type AccessMember,type RecordLink} from './model';
 import {dedupeDocLinks,dedupeLinks,docLinkExists,linkExists,requiredSectionsForDocLinks,requiredSectionsForLinks,syncTaskLinks,taskLinks,type DocLink} from './workspace-links';
+import {sectionForTimelineTarget,type TimelineTargetType} from './timeline';
+import type {QuickNoteLink} from './quick-note';
 
 export const sections=['My Day','Calendar','Studio Board','Notifications','Overview','Reports','Projects','CRM Pipeline','Contacts','Touchpoints','Companies & brands','Documents','Waiting on','Approvals','Suppliers','Activity','Task statuses'] as const;
-export const actionSection:Record<string,string>={project:'Projects',projectEdit:'Projects',projectStatus:'Projects',task:'Projects',taskEdit:'Projects',taskStatus:'Projects',opportunity:'CRM Pipeline',dealStage:'CRM Pipeline',dealLost:'CRM Pipeline',dealEdit:'CRM Pipeline',dealReopen:'CRM Pipeline',dealHandoff:'Projects',contact:'Contacts',contactEdit:'Contacts',contactTypeAssign:'Contacts',brandWarmth:'Companies & brands',warmth:'Contacts',touchpoint:'Touchpoints',touchpointEdit:'Touchpoints',touchDone:'Touchpoints',touchReschedule:'Touchpoints',company:'Companies & brands',companyEdit:'Companies & brands',brand:'Companies & brands',brandEdit:'Companies & brands',doc:'Documents',docEdit:'Documents',docPin:'Documents',docStatus:'Documents',waiting:'Waiting on',waitingEdit:'Waiting on',resolve:'Waiting on',followup:'Waiting on',approval:'Approvals',approvalEdit:'Approvals',decision:'Approvals',revision:'Approvals',supplier:'Suppliers',supplierEdit:'Suppliers',reminderRead:'Notifications',reportViewSave:'Reports',reportViewDelete:'Reports'};
+export const actionSection:Record<string,string>={project:'Projects',projectEdit:'Projects',projectStatus:'Projects',task:'Projects',taskEdit:'Projects',taskStatus:'Projects',opportunity:'CRM Pipeline',dealStage:'CRM Pipeline',dealLost:'CRM Pipeline',dealEdit:'CRM Pipeline',dealReopen:'CRM Pipeline',dealHandoff:'Projects',startDelivery:'Projects',acceptDelivery:'Projects',contact:'Contacts',contactEdit:'Contacts',contactTypeAssign:'Contacts',brandWarmth:'Companies & brands',warmth:'Contacts',touchpoint:'Touchpoints',touchpointEdit:'Touchpoints',touchDone:'Touchpoints',touchReschedule:'Touchpoints',company:'Companies & brands',companyEdit:'Companies & brands',brand:'Companies & brands',brandEdit:'Companies & brands',doc:'Documents',docEdit:'Documents',docPin:'Documents',docStatus:'Documents',waiting:'Waiting on',waitingEdit:'Waiting on',resolve:'Waiting on',resolveUndo:'Waiting on',followup:'Waiting on',approval:'Approvals',approvalEdit:'Approvals',decision:'Approvals',decisionUndo:'Approvals',revision:'Approvals',supplier:'Suppliers',supplierEdit:'Suppliers',reminderRead:'Notifications',notificationRead:'Notifications',quickNoteSave:'My Day',quickNoteLink:'My Day',quickNoteUndo:'My Day',reportViewSave:'Reports',reportViewDelete:'Reports',savedViewSave:'My Day',savedViewDelete:'My Day',nudgeBlocker:'Waiting on',calendarTokenGenerate:'Calendar',calendarTokenRevoke:'Calendar',dealWinBackAction:'CRM Pipeline',renewalDismiss:'Projects'};
 
 export function identity(req:Request){let name=req.headers.get('oai-authenticated-user-full-name')||req.headers.get('oai-authenticated-user-email')||'Workspace member';if(req.headers.get('oai-authenticated-user-full-name-encoding')==='percent-encoded-utf-8'){try{name=decodeURIComponent(name)}catch{}}return{id:req.headers.get('oai-authenticated-user-id')||'',email:(req.headers.get('oai-authenticated-user-email')||'').toLowerCase(),name}}
 
@@ -81,7 +83,7 @@ export function scopedState(state:State,member:AccessMember|null):State{
 function approvalDocumentIds(state:State,action:string,v:Record<string,any>):string[]{
  const ids:string[]=[];
  if(action==='approval'&&v.documentId)ids.push(v.documentId);
- if(action==='decision'||action==='revision'||action==='approvalEdit'){
+ if(action==='decision'||action==='decisionUndo'||action==='revision'||action==='approvalEdit'){
   const existing=state.approvals.find(a=>a.id===v.id)?.documentId;
   if(existing)ids.push(existing);
   if(action==='approvalEdit'&&v.documentId)ids.push(v.documentId);
@@ -90,6 +92,7 @@ function approvalDocumentIds(state:State,action:string,v:Record<string,any>):str
 }
 
 export function requiredSectionsForAction(state:State,action:string,v:Record<string,any>):string[]|null{
+ const needsTaskAccess=(action==='approval'||action==='approvalEdit')&&Boolean(v.taskId);
  const documentIds=approvalDocumentIds(state,action,v);
  if(documentIds.length){
   const allLinks:DocLink[]=[];
@@ -98,9 +101,10 @@ export function requiredSectionsForAction(state:State,action:string,v:Record<str
    if(!document?.links.length)return null;
    allLinks.push(...document.links);
   }
-  return ['Approvals','Documents',...requiredSectionsForDocLinks(dedupeDocLinks(allLinks))];
+  return ['Approvals','Documents',...(needsTaskAccess?['Projects']:[]),...requiredSectionsForDocLinks(dedupeDocLinks(allLinks))];
  }
- if(action==='dealHandoff')return['CRM Pipeline','Projects'];
+ if(needsTaskAccess)return ['Approvals','Projects'];
+ if(action==='dealHandoff'||action==='startDelivery')return['CRM Pipeline','Projects'];
  if(action==='doc'){
   const links=dedupeDocLinks(v.links);
   return links.length?['Documents',...requiredSectionsForDocLinks(links)]:null;
@@ -129,6 +133,70 @@ export function requiredSectionsForAction(state:State,action:string,v:Record<str
   const synced=syncTaskLinks(v.projectId||'',v.links);
   return synced.links.length?requiredSectionsForLinks(synced.links):['My Day'];
  }
+ if(action==='timelineComment'){
+  const tt=v.targetType as TimelineTargetType;
+  if(tt==='task'){
+   const existing=state.tasks.find(t=>t.id===v.targetId);
+   const links=existing?taskLinks(existing):[];
+   return links.length?requiredSectionsForLinks(links):['My Day'];
+  }
+  return [sectionForTimelineTarget(tt)];
+ }
+ if(action==='assignmentRespond'){
+  if(v.targetType==='touchpoint')return ['Touchpoints'];
+  if(v.targetType==='task'){
+   const existing=state.tasks.find(t=>t.id===v.targetId);
+   const links=existing?taskLinks(existing):[];
+   return links.length?requiredSectionsForLinks(links):['My Day'];
+  }
+  return [sectionForTimelineTarget(v.targetType as TimelineTargetType)];
+ }
+ if(action==='quickNoteSave'||action==='quickNoteLink'){
+  const link=v.link as QuickNoteLink|undefined;
+  if(!link)return ['My Day'];
+  const linkSec=link.type==='opportunity'?'CRM Pipeline':link.type==='project'?'Projects':link.type==='contact'?'Contacts':'Calendar';
+  return ['My Day',linkSec];
+ }
+ if(action==='nudgeBlocker'){
+  if(v.kind==='approval')return ['Approvals'];
+  if(v.kind==='handoff')return ['Projects'];
+  return ['Waiting on'];
+ }
+ if(action==='bulkUpdate'||action==='bulkUndo'){
+  const storedUndo=action==='bulkUndo'&&v.undoId?(state.bulkUndoRecords||[]).find(r=>r.id===v.undoId):undefined;
+  const ent=String(storedUndo?.entity||v.entity||'');
+  if(ent==='contact')return ['Contacts'];
+  if(ent==='opportunity')return ['CRM Pipeline'];
+  if(ent==='project')return ['Projects'];
+  if(ent==='task'){
+   const snaps=storedUndo?storedUndo.snapshots:(Array.isArray(v.snapshots)?v.snapshots:[]);
+   const ids:string[]=action==='bulkUpdate'?(Array.isArray(v.ids)?v.ids:[]):(snaps.map((s:{id?:string})=>String(s.id||'')));
+   const spawned:string[]=action==='bulkUndo'?(storedUndo?storedUndo.spawnedTaskIds:(Array.isArray(v.spawnedTaskIds)?v.spawnedTaskIds:[])):[];
+   const secs=new Set<string>();
+   for(const tid of [...ids,...spawned]){
+    if(!tid)continue;
+    const t=state.tasks.find(x=>x.id===tid);
+    const links=t?taskLinks(t):[];
+    if(links.length)for(const sec of requiredSectionsForLinks(links))secs.add(sec);
+    else secs.add('My Day');
+   }
+   return secs.size?[...secs]:['Projects'];
+  }
+  return null;
+ }
+ if(action==='csvImportCommit'||action==='csvImportUndo'){
+  const ent=String(v.entity||'');
+  if(ent==='companies'||ent==='brands')return ['Companies & brands'];
+  if(ent==='contacts')return ['Contacts','Companies & brands'];
+  if(ent==='deals')return ['CRM Pipeline','Companies & brands'];
+  return null;
+ }
+ if(action==='mergeRecord'){
+  if(v.kind==='company')return ['Companies & brands'];
+  if(v.kind==='contact')return ['Contacts'];
+  if(v.kind==='opportunity')return ['CRM Pipeline'];
+  return null;
+ }
  if(action==='taskEdit'||action==='taskStatus'){
   const existing=state.tasks.find(t=>t.id===v.id);
   const incomingLinks=action==='taskEdit'&&Array.isArray(v.links)?v.links:[];
@@ -144,8 +212,56 @@ export function assertRecordAccess(state:State,member:AccessMember|null,action:s
  const pids=new Set(scoped.projects.map(p=>p.id));
  const contacts=new Set(scoped.contacts.map(x=>x.id));
  const deals=new Set(scoped.opportunities.map(x=>x.id));
- const collections:Record<string,keyof State>={projectEdit:'projects',projectStatus:'projects',taskEdit:'tasks',taskStatus:'tasks',dealStage:'opportunities',dealLost:'opportunities',dealEdit:'opportunities',dealReopen:'opportunities',contactEdit:'contacts',warmth:'contacts',contactTypeAssign:'contacts',companyEdit:'companies',brandEdit:'brands',brandWarmth:'brands',supplierEdit:'suppliers',touchpointEdit:'touchpoints',touchDone:'touchpoints',touchReschedule:'touchpoints',waitingEdit:'waiting',resolve:'waiting',followup:'waiting',approvalEdit:'approvals',decision:'approvals',revision:'approvals',noteEdit:'notes',notePin:'notes',noteUnlock:'notes',docEdit:'documents',docPin:'documents',docStatus:'documents'};
+ const collections:Record<string,keyof State>={projectEdit:'projects',acceptDelivery:'projects',projectStatus:'projects',renewalDismiss:'projects',taskEdit:'tasks',taskStatus:'tasks',dealStage:'opportunities',dealLost:'opportunities',dealEdit:'opportunities',dealReopen:'opportunities',dealWinBackAction:'opportunities',contactEdit:'contacts',warmth:'contacts',contactTypeAssign:'contacts',companyEdit:'companies',brandEdit:'brands',brandWarmth:'brands',supplierEdit:'suppliers',touchpointEdit:'touchpoints',touchDone:'touchpoints',touchReschedule:'touchpoints',waitingEdit:'waiting',resolve:'waiting',resolveUndo:'waiting',followup:'waiting',approvalEdit:'approvals',decision:'approvals',decisionUndo:'approvals',revision:'approvals',noteEdit:'notes',notePin:'notes',noteUnlock:'notes',docEdit:'documents',docPin:'documents',docStatus:'documents'};
  const has=(key:keyof State,id:string)=>Array.isArray(scoped[key])&&(scoped[key] as {id:string}[]).some(x=>x.id===id);
+ if(action==='timelineComment'||action==='assignmentRespond'){
+  const keyMap:Record<string,keyof State>={opportunity:'opportunities',project:'projects',task:'tasks',waiting:'waiting',approval:'approvals',contact:'contacts',touchpoint:'touchpoints'};
+  const targetKey=keyMap[String(v.targetType||'')];
+  if(!targetKey||!has(targetKey,String(v.targetId||'')))throw Error('Record access denied');
+ }
+ if(action==='quickNoteSave'||action==='quickNoteLink'){
+  const link=v.link as QuickNoteLink|undefined;
+  if(link){
+   const keyMap:Record<string,keyof State>={opportunity:'opportunities',project:'projects',contact:'contacts',meeting:'meetings'};
+   const targetKey=keyMap[link.type];
+   if(!targetKey||!has(targetKey,link.id))throw Error('Linked record access denied');
+  }
+ }
+ if(action==='quickNoteLink'||action==='quickNoteUndo'){
+  const memberName=state.people.find(p=>p.id===member.personId)?.name;
+  const note=(state.quickNotes||[]).find(n=>n.id===v.id);
+  if(!note){
+   if(action==='quickNoteUndo')return;
+   throw Error('Quick Note not found');
+  }
+  if(note.writer!==memberName&&(!note.writerId||note.writerId!==member.personId)&&member.scopeMode!=='all')throw Error('Quick Note access denied');
+ }
+ if(action==='bulkUpdate'||action==='bulkUndo'){
+  const storedUndo=action==='bulkUndo'&&v.undoId?(state.bulkUndoRecords||[]).find(r=>r.id===v.undoId):undefined;
+  const ent=String(storedUndo?.entity||v.entity||'');
+  const keyMap:Record<string,keyof State>={task:'tasks',contact:'contacts',opportunity:'opportunities',project:'projects'};
+  const targetKey=keyMap[ent];
+  if(!targetKey)throw Error('Record access denied');
+  const snaps=storedUndo?storedUndo.snapshots:(Array.isArray(v.snapshots)?v.snapshots:[]);
+  const ids:string[]=action==='bulkUpdate'?(Array.isArray(v.ids)?v.ids:[]):(snaps.map((s:{id?:string})=>String(s.id||'')));
+  for(const rid of ids){
+   if(!rid||!has(targetKey,rid))throw Error('Record access denied');
+  }
+  const spawned:string[]=action==='bulkUndo'?(storedUndo?storedUndo.spawnedTaskIds:(Array.isArray(v.spawnedTaskIds)?v.spawnedTaskIds:[])):[];
+  for(const tid of spawned){
+   if(state.tasks.some(t=>t.id===tid)&&!has('tasks',tid))throw Error('Record access denied');
+  }
+ }
+ if(action==='csvImportCommit'||action==='csvImportUndo'){
+  if(member.scopeMode!=='all')throw Error('CSV import requires workspace-wide editor access');
+ }
+ if(action==='mergeRecord'){
+  const keyMap:Record<string,keyof State>={company:'companies',contact:'contacts',opportunity:'opportunities'};
+  const targetKey=keyMap[String(v.kind||'')];
+  if(!targetKey||!has(targetKey,String(v.targetId||'')))throw Error('Record access denied');
+  if(v.sourceId&&!has(targetKey,String(v.sourceId)))throw Error('Record access denied');
+  if(v.kind==='company'&&member.scopeMode!=='all'&&!(member.companyIds||[]).includes(String(v.targetId)))throw Error('Company access required');
+ }
  if(collections[action]&&!has(collections[action],v.id))throw Error('Record access denied');
  if(action==='noteToTask'&&!has('notes',v.noteId))throw Error('Note access denied');
  if((action==='note'||action==='noteEdit')&&v.confidential)throw Error('Confidential notes are owner-only');
@@ -184,7 +300,8 @@ export function assertRecordAccess(state:State,member:AccessMember|null,action:s
   const memberName=state.people.find(p=>p.id===member.personId)?.name;
   if(!memberName||v.owner!==memberName)throw Error('Standalone to-dos must be assigned to you or linked to a permitted record');
  }
- if(v.owner&&!scoped.people.some(p=>p.name===v.owner))throw Error('Assignee is outside your permitted work');
+ // Every member can assign to any workspace person.
+ if(v.owner&&!state.people.some(p=>p.name===v.owner)&&!scoped.people.some(p=>p.name===v.owner))return;
 }
 
 const redactLockedNotes=(notes:State['notes'])=>(notes||[]).map(n=>{const {passcodeHash,...rest}=n;if(n.locked||passcodeHash)return{...rest,locked:true,text:'',edits:[]};return rest;});
@@ -194,7 +311,13 @@ export function allowedState(state:State,member:AccessMember|null,userId:string)
  const userPref=state.reminderPrefs?.[userId]||defaultReminderPreference();
  const userFailures=(state.deliveryFailures||[]).filter(f=>f.userId===userId);
  const userReportViews=state.savedReportViews?.[userId]||[];
- if(!member){const existingIds=new Set(out.tasks.map(t=>t.id));out.pinnedPriorities={[userId]:rawPinned.filter(tid=>existingIds.has(tid))};out.reminderPrefs={[userId]:userPref};out.deliveryFailures=userFailures;out.savedReportViews={[userId]:userReportViews};out.notes=redactLockedNotes(out.notes);return out;}
+ const userFilterViews=state.savedFilterViews?.[userId]||[];
+ const ownCalToken=state.calendarTokens?.[userId];
+ out.calendarTokens=ownCalToken?{[userId]:ownCalToken}:{};
+ out.revokedCalendarTokenHashes=[];
+ out.bulkUndoRecords=[];
+ out.fieldRevisions={};
+ if(!member){const existingIds=new Set(out.tasks.map(t=>t.id));out.pinnedPriorities={[userId]:rawPinned.filter(tid=>existingIds.has(tid))};out.reminderPrefs={[userId]:userPref};out.deliveryFailures=userFailures;out.savedReportViews={[userId]:userReportViews};out.savedFilterViews={[userId]:userFilterViews};out.notes=redactLockedNotes(out.notes);return out;}
  const can=(section:string)=>member.sections.includes(section);
  out.members=[];out.people=out.people.map(p=>({...p,email:''}));
  if(!can('Projects')){out.projects=[];out.projectTemplates=[]}else out.projectTemplates=(out.projectTemplates||[]).filter(t=>!t.archived).map(({id,name,steps,initialStatus,archived})=>({id,name,steps,initialStatus,archived}));
@@ -236,10 +359,36 @@ export function allowedState(state:State,member:AccessMember|null,userId:string)
  for(const a of out.approvals)if(a.documentId&&!visibleDocIds.has(a.documentId)){delete a.documentId;delete a.documentVersion;delete a.documentUrl;}
  out.tasks=out.tasks.filter(t=>{const links=taskLinks(t);if(!links.length)return can('My Day')&&(member.scopeMode==='all'||Boolean(memberName&&t.owner===memberName));return requiredSectionsForLinks(links).every(can)});
  const visibleTaskIds=new Set(out.tasks.map(t=>t.id));
+ for(const approval of out.approvals)if(approval.taskId&&!visibleTaskIds.has(approval.taskId))delete approval.taskId;
+ const visibleContacts=new Set(out.contacts.map(c=>c.id));
+ const visibleWaiting=new Set(out.waiting.map(w=>w.id));
+ const visibleApprovals=new Set(out.approvals.map(a=>a.id));
+ const visibleTouchpoints=new Set(out.touchpoints.map(t=>t.id));
+ const visibleMeetings=new Set((out.meetings||[]).map(m=>m.id));
+ const isTargetVisible=(targetType:string, targetId:string)=>{
+  switch(targetType){
+   case 'opportunity':return visibleDeals.has(targetId);
+   case 'project':return visibleProjects.has(targetId);
+   case 'task':return visibleTaskIds.has(targetId);
+   case 'waiting':return visibleWaiting.has(targetId);
+   case 'approval':return visibleApprovals.has(targetId);
+   case 'contact':return visibleContacts.has(targetId);
+   case 'touchpoint':return visibleTouchpoints.has(targetId);
+   case 'meeting':return visibleMeetings.has(targetId);
+   default:return false;
+  }
+ };
+ out.timelineEntries=(out.timelineEntries||[]).filter(e=>isTargetVisible(e.targetType,e.targetId));
+ out.quickNotes=(out.quickNotes||[]).filter(q=>!q.link?Boolean((q.writerId&&(q.writerId===member.personId||q.writerId===userId))||(memberName&&q.writer===memberName)):isTargetVisible(q.link.type,q.link.id));
+ const visibleQuickNotes=new Set(out.quickNotes.map(q=>q.id));
+ out.notifications=can('Notifications')||can('My Day')
+  ?(out.notifications||[]).filter(n=>Boolean(memberName&&n.recipient.toLowerCase()===memberName.toLowerCase())&&(n.targetType==='quickNote'?visibleQuickNotes.has(n.targetId):isTargetVisible(n.targetType,n.targetId)))
+  :[];
  out.pinnedPriorities={[userId]:can('My Day')?rawPinned.filter(tid=>visibleTaskIds.has(tid)):[]};
  out.reminderPrefs=can('Notifications')?{[userId]:userPref}:{};
  out.deliveryFailures=can('Notifications')?userFailures:[];
  out.savedReportViews=can('Reports')?{[userId]:userReportViews}:{};
+ out.savedFilterViews={[userId]:userFilterViews.filter(v=>can(v.section))};
  const visibleNotes=new Set(out.notes.map(n=>n.id));
  for(const t of out.tasks)if(t.sourceNoteId&&!visibleNotes.has(t.sourceNoteId))delete t.sourceNoteId;
  if(!can('Task statuses')&&!can('Projects')&&!out.tasks.length)out.taskStatuses=[];

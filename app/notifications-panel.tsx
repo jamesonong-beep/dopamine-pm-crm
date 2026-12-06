@@ -2,12 +2,16 @@
 import {useState} from 'react';
 import {Bell,Mail,AlertTriangle,FolderPlus,Clock3,CheckCircle2} from 'lucide-react';
 import {defaultReminderPreference,type DeliveryFailure,type Opportunity,type Reminder,type ReminderPreference} from '../lib/model';
+import type {WorkflowNotification} from '../lib/notifications';
+import {defaultEmailEventPrefs,mergeWorkflowRules,notificationEventLabels,notificationEventTypes,type EmailEventPrefs,type WorkflowRules} from '../lib/workflow-rules';
 
 type Props={
  personName:string;
  userId:string;
  today:string;
  reminders:Reminder[];
+ workflowNotifications?:WorkflowNotification[];
+ workflowRules?:WorkflowRules;
  readIds:string[];
  pref?:ReminderPreference;
  failures:DeliveryFailure[];
@@ -16,7 +20,9 @@ type Props={
  busy:boolean;
  signed:boolean;
  onOpenReminder:(r:Reminder)=>void;
+ onOpenNotification?:(n:WorkflowNotification)=>void;
  onMarkRead:(id:string)=>void;
+ onMarkNotificationRead?:(id:string)=>void;
  onCreateProjectFromDeal:(o:Opportunity)=>void;
  onSavePrefs:(pref:ReminderPreference)=>void;
  onTestEmail:()=>void;
@@ -27,8 +33,11 @@ const formatDate=(s:string)=>s?new Date(s+'T00:00:00').toLocaleDateString('en-PH
 
 export default function NotificationsPanel({
  personName,
+ userId,
  today,
  reminders,
+ workflowNotifications=[],
+ workflowRules,
  readIds,
  pref,
  failures,
@@ -37,19 +46,24 @@ export default function NotificationsPanel({
  busy,
  signed,
  onOpenReminder,
+ onOpenNotification,
  onMarkRead,
+ onMarkNotificationRead,
  onCreateProjectFromDeal,
  onSavePrefs,
  onTestEmail,
  onOpenMyDay
 }:Props){
  const initial=pref||defaultReminderPreference();
+ const rules=mergeWorkflowRules(workflowRules);
  const [inApp,setInApp]=useState(initial.inApp);
  const [email,setEmail]=useState(initial.email);
  const [dailyDigest,setDailyDigest]=useState(initial.dailyDigest);
  const [digestTime,setDigestTime]=useState(initial.digestTime);
+ const [events,setEvents]=useState<EmailEventPrefs>({...defaultEmailEventPrefs(),...(initial.events||{})});
 
  const unreadCount=reminders.filter(r=>!readIds.includes(r.id)).length;
+ const unreadWorkflow=workflowNotifications.filter(n=>!(n.readBy||[]).includes(userId)).length;
  const taskItems=reminders.filter(r=>r.kind==='task');
  const waitingItems=reminders.filter(r=>r.kind==='waiting');
  const touchItems=reminders.filter(r=>r.kind==='touchpoint');
@@ -61,6 +75,37 @@ export default function NotificationsPanel({
    <p>Due/overdue tasks, overdue waiting items to chase, dated touchpoint follow-ups, and signed contracts needing project creation appear here automatically. Completed, rescheduled, or handed-off items are suppressed as obsolete. Reading a reminder never completes the underlying work.</p>
    <small>Email provider status: not connected (no approved sending account configured in this local package). No email is labeled as sent until delivery is confirmed.</small>
   </div>
+
+  <section className="panel" style={{marginBottom:16}}>
+   <div className="section-heading">
+    <div>
+     <h2>{unreadWorkflow} workflow notifications &amp; @mentions</h2>
+     <p>Assignments, handoffs, approvals, blockers, escalations, and @mentions linked directly to their source records.</p>
+    </div>
+   </div>
+   {workflowNotifications.map(n=>{
+    const isRead=(n.readBy||[]).includes(userId);
+    return <article className={'approval-card '+(isRead?'read':'unread')} key={n.id}>
+     <div className="row">
+      <Bell size={18}/>
+      <div className="grow">
+       <strong>{n.title}</strong>
+       {n.body&&<p style={{margin:'4px 0 2px',fontSize:12}}>{n.body}</p>}
+       <small>
+        {n.eventType} · {n.section}
+        {n.assignedBy?` · Assigned by ${n.assignedBy}`:''}
+        {n.emailStatus==='queued_morning_summary'?' · Email queued for morning summary (quiet hours)':''}
+       </small>
+      </div>
+     </div>
+     <div className="actions">
+      {onOpenNotification&&<button onClick={()=>onOpenNotification(n)}>Open source</button>}
+      {!isRead&&onMarkNotificationRead&&!n.id.startsWith('esc:')&&<button disabled={busy||!signed} onClick={()=>onMarkNotificationRead(n.id)}>Mark read</button>}
+     </div>
+    </article>;
+   })}
+   {!workflowNotifications.length&&<div className="empty">No workflow notifications or @mentions yet.</div>}
+  </section>
 
   <section className="panel">
    <div className="section-heading">
@@ -107,11 +152,30 @@ export default function NotificationsPanel({
      <label><input type="checkbox" checked={email} disabled={!signed||busy} onChange={e=>setEmail(e.target.checked)}/>Email reminders (pending sending account)</label>
      <label><input type="checkbox" checked={dailyDigest} disabled={!signed||busy} onChange={e=>setDailyDigest(e.target.checked)}/>Daily email digest</label>
     </div>
+    <div style={{margin:'10px 0',padding:'8px 10px',border:'1px solid var(--border)',borderRadius:8}}>
+     <strong style={{fontSize:12,display:'block',marginBottom:6}}>Email notifications per event type</strong>
+     <div className="permission-list">
+      {notificationEventTypes.map(ev=>(
+       <label key={ev} style={{fontSize:12}}>
+        <input
+         type="checkbox"
+         checked={Boolean(events[ev])}
+         disabled={!signed||busy||(!email&&!dailyDigest)}
+         onChange={e=>setEvents(prev=>({...prev,[ev]:e.target.checked}))}
+        />
+        {notificationEventLabels[ev]}
+       </label>
+      ))}
+     </div>
+     <small className="muted" style={{display:'block',marginTop:6}}>
+      Quiet hours: {rules.quietHoursStart}–{rules.quietHoursEnd} ({rules.timezone}). In-app notices still show; emails hold for the morning summary.
+     </small>
+    </div>
     <div className="day-toolbar" style={{margin:'8px 0 16px'}}>
      <label>Digest time (Asia/Manila) <input type="time" value={digestTime} disabled={!signed||busy} onChange={e=>setDigestTime(e.target.value||'08:30')}/></label>
     </div>
     <div className="actions">
-     <button className="primary" disabled={!signed||busy} onClick={()=>onSavePrefs({inApp,email,dailyDigest,digestTime,timezone:'Asia/Manila'})}>Save Preferences</button>
+     <button className="primary" disabled={!signed||busy} onClick={()=>onSavePrefs({inApp,email,dailyDigest,digestTime,timezone:'Asia/Manila',events})}>Save Preferences</button>
      <button disabled={!signed||busy||(!email&&!dailyDigest)} onClick={onTestEmail}>Test Email Delivery</button>
     </div>
     <p className="form-note" style={{marginTop:14}}>Automatic client/supplier emails are out of scope. Email delivery requires an approved sending account; testing delivery without one logs a visible delivery failure below.</p>

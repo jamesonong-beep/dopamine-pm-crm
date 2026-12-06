@@ -27,6 +27,7 @@ type DealDetailsProps={
  canDocuments:boolean;
  onBack:()=>void;
  onChangeStage:(dealId:string,stage:string)=>void;
+ stageSelection:string;
  onEditDeal:(deal:Opportunity)=>void;
  onMarkLost:(deal:Opportunity)=>void;
  onReopenDeal:(deal:Opportunity)=>void;
@@ -65,7 +66,7 @@ type DealDetailsProps={
 
 export function DealDetailsPanel({
  state,deal,today,editable,busy,financials,canProjects,canContacts,canTouchpoints,canDocuments,
- onBack,onChangeStage,onEditDeal,onMarkLost,onReopenDeal,onOpenHandoff,onQuickHandoff,
+ onBack,onChangeStage,stageSelection,onEditDeal,onMarkLost,onReopenDeal,onOpenHandoff,onQuickHandoff,
  onLogTouchpoint,onRescheduleTouchpoint,onDoneTouchpoint,onOpenProject,
  onAddDoc,onEditDoc,onToggleDocPin,onChangeDocStatus,
  authorName='Workspace member',retrospective,onSaveRetrospective,canEditRetrospective,notesHandlers
@@ -91,7 +92,7 @@ export function DealDetailsPanel({
    <div className="actions">
     {editable&&<button type="button" className="mini-btn" disabled={busy} onClick={()=>onEditDeal(deal)}>Edit deal</button>}
     {editable&&canTouchpoints&&<button type="button" className="mini-btn" disabled={busy} onClick={()=>onLogTouchpoint(deal)}><MessagesSquare size={14}/> Log touchpoint</button>}
-    {editable&&deal.stage==='Contract Signed'&&canProjects&&!linkedProjects.length&&onQuickHandoff&&<button type="button" className="mini-btn primary" disabled={busy} onClick={()=>onQuickHandoff(deal)}><FolderKanban size={14}/> Contract Signed → Create Delivery Project</button>}
+    {editable&&deal.stage==='Contract Signed'&&canProjects&&onQuickHandoff&&<button type="button" className="mini-btn primary" disabled={busy} onClick={()=>onQuickHandoff(deal)}><FolderKanban size={14}/> {linkedProjects.length?'Open delivery project':'Start Delivery'}</button>}
     {editable&&deal.stage==='Contract Signed'&&canProjects&&<button type="button" className={linkedProjects.length||!onQuickHandoff?'mini-btn primary':'mini-btn'} disabled={busy} onClick={()=>onOpenHandoff(deal)}><FolderKanban size={14}/> {linkedProjects.length?'Add brand project':'Customize handoff'}</button>}
     {editable&&deal.stage==='Lost'&&<button type="button" className="mini-btn primary" disabled={busy} onClick={()=>onReopenDeal(deal)}><RotateCcw size={14}/> Reopen deal</button>}
     {editable&&deal.stage!=='Lost'&&<button type="button" className="mini-btn danger-button" disabled={busy} onClick={()=>onMarkLost(deal)}>Mark lost</button>}
@@ -136,7 +137,7 @@ export function DealDetailsPanel({
    <div>
     <small>{deal.stage==='Lost'?'REOPEN AT':'STAGE'}</small>
     {editable?(
-     <select aria-label={`Deal detail stage: ${deal.name}`} disabled={busy} value={deal.stage==='Lost'?'':deal.stage} onChange={e=>onChangeStage(deal.id,e.target.value)}>
+     <select aria-label={`Deal detail stage: ${deal.name}`} disabled={busy} value={stageSelection} onChange={e=>onChangeStage(deal.id,e.target.value)}>
       {deal.stage==='Lost'&&<option value="" disabled>Choose a stage…</option>}
       {pipelineStages.map(st=><option key={st} value={st}>{titleCase(st)}</option>)}
      </select>
@@ -189,12 +190,12 @@ export function DealDetailsPanel({
     {linkedProjects.map(p=><tr key={p.id}>
      <td><strong>{p.name}</strong><small>{state.brands.find(b=>b.id===p.brandId)?.name||'Company-wide'} · {p.type}</small></td>
      <td><span className={'badge '+tone(p.status)}>{p.status}</span></td>
-     <td>{p.owner}</td>
+     <td>{p.owner}{p.deliveryHandoff&&<small>{p.deliveryHandoff.acceptedAt?'Accepted':'Awaiting acceptance'}</small>}</td>
      <td>{fmtDate(p.start)} – {fmtDate(p.due)}</td>
      <td>{doneCount(p)} / {totalCount(p)} tasks</td>
      <td><button type="button" className="edit-pill" onClick={()=>onOpenProject(p.id)}>Open project</button></td>
     </tr>)}
-   </tbody></table></div>:<div className="empty">{deal.stage==='Contract Signed'?'No projects handed off yet. Click Create brand projects to launch delivery from a template.':'Projects handed off after Contract Signed will appear here.'}</div>}
+   </tbody></table></div>:<div className="empty">{deal.stage==='Contract Signed'?'No projects handed off yet. Choose Start Delivery to assign a lead and use a kickoff checklist.':'Projects handed off after Contract Signed will appear here.'}</div>}
   </details>}
 
   {canTouchpoints&&<details className="panel collapsible-panel" open={dealTouchpoints.length>0}>

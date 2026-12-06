@@ -1,6 +1,14 @@
 import {defaultStudioPins,type StudioPin} from './studio-pins';
 import {defaultSampleMeetings,type Meeting,type RetrospectiveEntry} from './workspace-links';
 import {dedupeDocLinks,dedupeLinks,primarySectionForTask,syncTaskLinks,taskLinks,type DocLink} from './workspace-links';
+import {defaultEmailEventPrefs,defaultWorkflowRules,mergeWorkflowRules,type EmailEventPrefs,type WorkflowRules} from './workflow-rules';
+import type {TimelineEntry} from './timeline';
+import type {AssignmentMeta,WorkflowNotification} from './notifications';
+import type {QuickNote} from './quick-note';
+import type {SavedFilterView} from './saved-views';
+import type {RecurrenceRule} from './recurrence';
+import type {CalendarTokenRecord} from './calendar-feed';
+import type {FieldRevisionMap} from './merge-saves';
 
 export type Attribution={createdBy?:string;createdAt?:string;updatedBy?:string;updatedAt?:string;hat?:string};
 export type RecordLinkType='company'|'brand'|'project'|'contact';
@@ -14,7 +22,7 @@ export const defaultContactTypes=():ContactType[]=>['Client','Agency','Supplier'
 export const defaultTouchpointChannels=():string[]=>['Email','Viber','SMS','Phone','Meeting','Visit','Other'];
 export const defaultProjectStatuses=():string[]=>['Planning','Bidding','In progress','Complete','On hold'];
 export type Contact=Attribution&{id:string;companyId:string;brandId:string;name:string;title:string;email:string;phone:string;typeId?:string;warmth?:string;owner:string};
-export type Touchpoint=Attribution&{id:string;companyId:string;contactId:string;opportunityId:string;projectId:string;channel:string;summary:string;owner:string;nextAction:string;followup:string;done:boolean;followupTaskId?:string};
+export type Touchpoint=Attribution&{id:string;companyId:string;contactId:string;opportunityId:string;projectId:string;channel:string;summary:string;owner:string;ownerId?:string;nextAction:string;followup:string;done:boolean;followupTaskId?:string;assignment?:AssignmentMeta;recurrence?:RecurrenceRule};
 export const defaultStatuses=():TaskStatus[]=>[{name:'To do',category:'todo'},{name:'In progress',category:'active'},{name:'Done',category:'done'}];
 export type Company=Attribution&{id:string;name:string;contact:string};
 export type Brand=Attribution&{id:string;companyId:string;name:string;warmth?:string};
@@ -22,12 +30,12 @@ export type StageChange={from:string;to:string;at:string;by:string};
 export type TaskReschedule={from:string;to:string;at:string;by:string};
 export type ReportKey='pipeline'|'delivery'|'workload'|'followups'|'waiting';
 export type SavedReportView={id:string;name:string;report:ReportKey;filters:{from?:string;to?:string;companyId?:string;brandId?:string;projectId?:string;owner?:string;hat?:string};createdAt:string};
-export type Project=Attribution&{id:string;companyId:string;brandId:string;name:string;engagement:string;type:string;owner:string;start:string;due:string;status:string;budget?:number;cost?:number;siteCount?:number;supplierId?:string;opportunityId?:string;completedAt?:string};
-export type Task=Attribution&{id:string;projectId:string;name:string;owner:string;supplierId:string;due:string;originalDue?:string;reschedules?:TaskReschedule[];completedAt?:string;reopenedAt?:string;status:string;dependsOn:string;links?:RecordLink[];sourceNoteId?:string};
-export type Waiting=Attribution&{id:string;projectId:string;taskId:string;name:string;party:string;person:string;owner:string;requested:string;due:string;followup:string;impact:string;resolved:boolean;resolution:string;resolvedAt?:string};
-export type Approval=Attribution&{id:string;projectId:string;name:string;version:number;reviewer:string;due:string;status:string;note:string;decidedAt:string;documentId?:string;documentVersion?:number;documentUrl?:string};
+export type Project=Attribution&{id:string;companyId:string;brandId:string;name:string;engagement:string;type:string;owner:string;start:string;due:string;status:string;budget?:number;cost?:number;siteCount?:number;supplierId?:string;opportunityId?:string;completedAt?:string;renewalDismissedAt?:string;deliveryHandoff?:{leadId:string;acceptedAt?:string;handedOffAt?:string;handedOffBy?:string}};
+export type Task=Attribution&{id:string;projectId:string;name:string;owner:string;ownerId?:string;supplierId:string;due:string;originalDue?:string;reschedules?:TaskReschedule[];completedAt?:string;reopenedAt?:string;status:string;dependsOn:string;links?:RecordLink[];sourceNoteId?:string;assignment?:AssignmentMeta;defaultedOwner?:boolean;recurrence?:RecurrenceRule};
+export type Waiting=Attribution&{id:string;projectId:string;taskId:string;name:string;party:string;person:string;owner:string;requested:string;due:string;followup:string;impact:string;resolved:boolean;resolution:string;resolvedAt?:string;assignment?:AssignmentMeta};
+export type Approval=Attribution&{id:string;projectId:string;taskId?:string;name:string;version:number;owner?:string;reviewer:string;due:string;status:string;note:string;decidedAt:string;documentId?:string;documentVersion?:number;documentUrl?:string;assignment?:AssignmentMeta};
 export type Supplier=Attribution&{id:string;name:string;service:string;contact:string};
-export type Opportunity=Attribution&{id:string;companyId:string;brandId:string;name:string;owner:string;value:number;mrc?:number;otc?:number;siteCount?:number;supplierId?:string;referredBy?:string;stage:string;nextAction:string;nextActionDate?:string;lostFrom?:string;lostAt?:string;lostReason?:string;retargetDate?:string;stageHistory?:StageChange[]};
+export type Opportunity=Attribution&{id:string;companyId:string;brandId:string;name:string;owner:string;ownerId?:string;value:number;mrc?:number;otc?:number;siteCount?:number;supplierId?:string;referredBy?:string;stage:string;nextAction:string;nextActionDate?:string;lostFrom?:string;lostAt?:string;lostReason?:string;retargetDate?:string;closedForGood?:boolean;stageHistory?:StageChange[];deliveryScope?:string;deliveryStart?:string;deliveryDue?:string;assignment?:AssignmentMeta};
 export const docTypes=['Brief','Proposal','Contract','Creative','Media Plan','Report','Invoice','Other'] as const;
 export const docStatuses=['Draft','For Review','Approved','Superseded'] as const;
 export type DocStatus=(typeof docStatuses)[number];
@@ -38,13 +46,14 @@ export const hats=["Sales","Design","Project lead","Account management","Technic
 export type AccessMember={email:string;coOwner?:boolean;personId:string;sections:string[];canEdit:boolean;financials:boolean;scopeMode?:'all'|'selected';companyIds?:string[];brandIds?:string[];projectIds?:string[]};
 export type ConfidentialNote=Attribution&{id:string;projectId:string;text:string};
 export type ProjectTemplate=Attribution&{id:string;name:string;steps:string[];initialStatus:string;archived:boolean};
-export type ReminderPreference={inApp:boolean;email:boolean;dailyDigest:boolean;digestTime:string;timezone:string};
+export type ReminderPreference={inApp:boolean;email:boolean;dailyDigest:boolean;digestTime:string;timezone:string;events?:EmailEventPrefs};
 export type DeliveryFailure={id:string;at:string;userId:string;channel:'email';reason:string;reminderCount:number};
 export const defaultWorkRoles=():string[]=>[...hats];
 export const defaultDocTypes=():string[]=>[...docTypes];
-export const defaultReminderPreference=():ReminderPreference=>({inApp:true,email:false,dailyDigest:false,digestTime:'08:30',timezone:'Asia/Manila'});
-export type State={sampleWorkspace?:true;studioPins?:StudioPin[];meetings?:Meeting[];retrospectives?:RetrospectiveEntry[];contactTypes?:ContactType[];workRoles?:string[];docTypes?:string[];touchpointChannels?:string[];projectStatuses?:string[];projectTemplates?:ProjectTemplate[];confidentialNotes?:ConfidentialNote[];notes?:Note[];documents?:DocumentRecord[];members?:AccessMember[];readReminders?:Record<string,string[]>;pinnedPriorities?:Record<string,string[]>;reminderPrefs?:Record<string,ReminderPreference>;deliveryFailures?:DeliveryFailure[];savedReportViews?:Record<string,SavedReportView[]>;people:Person[];taskStatuses:TaskStatus[];contacts:Contact[];touchpoints:Touchpoint[];opportunities:Opportunity[];companies:Company[];brands:Brand[];projects:Project[];tasks:Task[];waiting:Waiting[];approvals:Approval[];suppliers:Supplier[];activity:{id:string;at:string;text:string;actor?:string;actorId?:string;owner?:string;section?:string;hat?:string}[]};
-export const blank=():State=>({contactTypes:defaultContactTypes(),workRoles:defaultWorkRoles(),docTypes:defaultDocTypes(),touchpointChannels:defaultTouchpointChannels(),projectStatuses:defaultProjectStatuses(),projectTemplates:defaultProjectTemplates(),notes:[],documents:[],pinnedPriorities:{},reminderPrefs:{},deliveryFailures:[],savedReportViews:{},people:[],taskStatuses:defaultStatuses(),contacts:[],touchpoints:[],opportunities:[],companies:[],brands:[],projects:[],tasks:[],waiting:[],approvals:[],suppliers:[],activity:[]});
+export const defaultReminderPreference=():ReminderPreference=>({inApp:true,email:false,dailyDigest:false,digestTime:'08:30',timezone:'Asia/Manila',events:defaultEmailEventPrefs()});
+export type BulkUndoRecord={id:string;actorId:string;entity:'task'|'contact'|'opportunity'|'project';snapshots:Record<string,unknown>[];afterValues:Record<string,Record<string,unknown>>;spawnedTaskIds:string[];spawnedTaskSnapshots?:Record<string,Record<string,unknown>>;createdAt:string};
+export type State={sampleWorkspace?:true;studioPins?:StudioPin[];meetings?:Meeting[];retrospectives?:RetrospectiveEntry[];contactTypes?:ContactType[];workRoles?:string[];docTypes?:string[];touchpointChannels?:string[];projectStatuses?:string[];projectTemplates?:ProjectTemplate[];confidentialNotes?:ConfidentialNote[];notes?:Note[];documents?:DocumentRecord[];timelineEntries?:TimelineEntry[];notifications?:WorkflowNotification[];quickNotes?:QuickNote[];workflowRules?:WorkflowRules;members?:AccessMember[];readReminders?:Record<string,string[]>;pinnedPriorities?:Record<string,string[]>;reminderPrefs?:Record<string,ReminderPreference>;deliveryFailures?:DeliveryFailure[];savedReportViews?:Record<string,SavedReportView[]>;savedFilterViews?:Record<string,SavedFilterView[]>;calendarTokens?:Record<string,CalendarTokenRecord>;revokedCalendarTokenHashes?:string[];bulkUndoRecords?:BulkUndoRecord[];staleNotifiedDealIds?:string[];fieldRevisions?:FieldRevisionMap;people:Person[];taskStatuses:TaskStatus[];contacts:Contact[];touchpoints:Touchpoint[];opportunities:Opportunity[];companies:Company[];brands:Brand[];projects:Project[];tasks:Task[];waiting:Waiting[];approvals:Approval[];suppliers:Supplier[];activity:{id:string;at:string;text:string;actor?:string;actorId?:string;owner?:string;section?:string;hat?:string}[]};
+export const blank=():State=>({contactTypes:defaultContactTypes(),workRoles:defaultWorkRoles(),docTypes:defaultDocTypes(),touchpointChannels:defaultTouchpointChannels(),projectStatuses:defaultProjectStatuses(),projectTemplates:defaultProjectTemplates(),notes:[],documents:[],timelineEntries:[],notifications:[],quickNotes:[],workflowRules:defaultWorkflowRules(),pinnedPriorities:{},reminderPrefs:{},deliveryFailures:[],savedReportViews:{},savedFilterViews:{},calendarTokens:{},revokedCalendarTokenHashes:[],bulkUndoRecords:[],staleNotifiedDealIds:[],fieldRevisions:{},people:[],taskStatuses:defaultStatuses(),contacts:[],touchpoints:[],opportunities:[],companies:[],brands:[],projects:[],tasks:[],waiting:[],approvals:[],suppliers:[],activity:[]});
 export const types=['Happy WiFi advertising','Internet connectivity','Paid media'];
 export const templates:Record<string,string[]>={
  'Happy WiFi advertising':['Confirm campaign brief','Collect creative assets','Obtain client approval','Configure portal placement','QA placement and tracking','Launch campaign','Deliver performance report'],
@@ -137,7 +146,7 @@ export function sample():State {
 }
 export type ViewRole='Owner'|'Team'|'Client'|'Supplier';
 export function visibleState(s:State,role:ViewRole,scope:string):State {
- const out:State=normalize(JSON.parse(JSON.stringify(s))); if(role==='Owner')return out;out.studioPins=[];out.meetings=[];out.retrospectives=[];out.confidentialNotes=[];out.members=[];out.readReminders={};out.pinnedPriorities={};out.reminderPrefs={};out.deliveryFailures=[];out.savedReportViews={};out.opportunities=[];out.contacts=[];out.touchpoints=[];out.people=out.people.map(p=>({...p,email:''}));out.activity=[];
+ const out:State=normalize(JSON.parse(JSON.stringify(s))); if(role==='Owner')return out;out.studioPins=[];out.meetings=[];out.retrospectives=[];out.confidentialNotes=[];out.members=[];out.readReminders={};out.pinnedPriorities={};out.reminderPrefs={};out.deliveryFailures=[];out.savedReportViews={};out.savedFilterViews={};out.calendarTokens={};out.revokedCalendarTokenHashes=[];out.bulkUndoRecords=[];out.fieldRevisions={};out.notifications=[];out.quickNotes=[];out.timelineEntries=[];out.opportunities=[];out.contacts=[];out.touchpoints=[];out.people=out.people.map(p=>({...p,email:''}));out.activity=[];
  if(role==='Client') {out.projects=out.projects.filter(p=>p.companyId===scope);out.suppliers=[];out.waiting=out.waiting.filter(w=>w.party==='Client');out.tasks=[];out.notes=[];out.activity=[];}
  if(role==='Supplier') {out.tasks=out.tasks.filter(t=>t.supplierId===scope);const ids=new Set(out.tasks.map(t=>t.projectId).filter(Boolean));out.projects=out.projects.filter(p=>ids.has(p.id));out.suppliers=out.suppliers.filter(x=>x.id===scope);out.waiting=[];out.approvals=[];out.notes=[];out.documents=[];out.activity=[];}
  const ids=new Set(out.projects.map(p=>p.id));out.tasks=out.tasks.filter(t=>t.projectId?ids.has(t.projectId):role==='Team'&&taskLinks(t).every(l=>l.type==='project'?ids.has(l.id):l.type==='company'?out.companies.some(c=>c.id===l.id):l.type==='brand'?out.brands.some(b=>b.id===l.id):false));out.waiting=out.waiting.filter(w=>ids.has(w.projectId));out.approvals=out.approvals.filter(a=>ids.has(a.projectId));out.companies=out.companies.filter(c=>out.projects.some(p=>p.companyId===c.id));out.brands=out.brands.filter(b=>out.projects.some(p=>p.brandId===b.id));
@@ -145,6 +154,14 @@ export function visibleState(s:State,role:ViewRole,scope:string):State {
   if(role==='Team'){out.notes=(out.notes||[]).filter(n=>!n.confidential&&n.links.length>0&&n.links.every(l=>l.type==='project'?ids.has(l.id):l.type==='company'?cids.has(l.id):l.type==='brand'?bids.has(l.id):false));const noteIds=new Set(out.notes.map(n=>n.id));for(const t of out.tasks)if(t.sourceNoteId&&!noteIds.has(t.sourceNoteId))delete t.sourceNoteId;}
   if(role==='Client'){out.documents=(out.documents||[]).filter(d=>d.audience==='client-sharing'&&d.links.length>0&&d.links.every(l=>l.type==='project'?ids.has(l.id):l.type==='company'?l.id===scope:l.type==='brand'?bids.has(l.id):false));}
   else if(role==='Team'){out.documents=(out.documents||[]).filter(d=>d.links.length>0&&d.links.every(l=>l.type==='project'?ids.has(l.id):l.type==='company'?cids.has(l.id):l.type==='brand'?bids.has(l.id):false));}
+ }
+ const visibleTaskIds=new Set(out.tasks.map(t=>t.id));
+ const visibleDocumentIds=new Set((out.documents||[]).map(d=>d.id));
+ for(const approval of out.approvals){
+  if(approval.taskId&&!visibleTaskIds.has(approval.taskId))delete approval.taskId;
+  if(approval.documentId&&!visibleDocumentIds.has(approval.documentId)){
+   delete approval.documentId;delete approval.documentVersion;delete approval.documentUrl;
+  }
  }
  out.projects=out.projects.map(({budget,cost,...p})=>p);return out;
 }
@@ -161,7 +178,8 @@ export function normalize(s:State):State {
  s.touchpointChannels=cleanList(s.touchpointChannels,defaultTouchpointChannels);
  s.projectStatuses=cleanList(s.projectStatuses,defaultProjectStatuses);
  if(!s.projectStatuses.includes('Complete'))s.projectStatuses.push('Complete');
- for(const b of s.brands)b.warmth||='Unrated';s.projectTemplates ??= defaultProjectTemplates();s.members ||= [];s.readReminders ||= {};s.pinnedPriorities ||= {};s.reminderPrefs ||= {};s.deliveryFailures ||= [];s.savedReportViews ||= {};s.confidentialNotes ||= [];s.notes ||= [];s.documents ||= [];
+ for(const b of s.brands)b.warmth||='Unrated';s.projectTemplates ??= defaultProjectTemplates();s.members ||= [];s.readReminders ||= {};s.pinnedPriorities ||= {};s.reminderPrefs ||= {};s.deliveryFailures ||= [];s.savedReportViews ||= {};s.savedFilterViews ||= {};s.calendarTokens ||= {};s.revokedCalendarTokenHashes ||= [];s.bulkUndoRecords ||= [];s.staleNotifiedDealIds ||= [];s.fieldRevisions ||= {};s.confidentialNotes ||= [];s.notes ||= [];s.documents ||= [];s.timelineEntries ||= [];s.notifications ||= [];s.quickNotes ||= [];s.workflowRules=mergeWorkflowRules(s.workflowRules);
+ for(const [uid,pref] of Object.entries(s.reminderPrefs)){s.reminderPrefs[uid]={...defaultReminderPreference(),...pref,events:{...defaultEmailEventPrefs(),...(pref?.events||{})}};}
  s.opportunities ||= [];s.contacts ||= [];s.touchpoints ||= [];s.people ||= [];s.taskStatuses ||= defaultStatuses();
  const stages:Record<string,string>={New:'New leads',Proposal:'Proposal Sent',Bidding:'First Pitch and Data Gathering',Negotiating:'Negotiations',Won:'Contract Signed'};
  for(const o of s.opportunities){if(stages[o.stage])o.stage=stages[o.stage];o.hat||='Sales'}

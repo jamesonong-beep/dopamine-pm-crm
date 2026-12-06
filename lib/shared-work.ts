@@ -20,7 +20,7 @@ export const studioPinSchema=z.object({
  author:title,createdAt:timestamp
 });
 export const meetingSchema=z.object({
- id,title,date,startTime:time,endTime:time,owner:title,hat:z.string().max(80).optional(),
+ id,title,date,startTime:time,endTime:time,owner:title,ownerId:id.optional(),hat:z.string().max(80).optional(),
  attendees:z.array(title).max(100),locationOrLink:z.string().max(2000).optional(),agenda:text.optional(),
  status:z.enum(['Scheduled','Completed','Canceled']),
  companyId:id.optional(),brandId:id.optional(),opportunityId:id.optional(),projectId:id.optional(),

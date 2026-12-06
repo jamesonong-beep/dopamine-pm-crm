@@ -38,7 +38,7 @@ export async function POST(req:Request){try{
  const checksum=await digest(recordsOnly(state));
  if(body.action==='preview')return reply({counts:counts(state),currentCounts:counts(c.state),checksum,revision:c.row.revision});
  if(body.confirm!=='RESTORE WORKSPACE'||body.checksum!==checksum)throw Error('Preview this backup and type RESTORE WORKSPACE before restoring');
- state.members=c.state.members;state.readReminders={};state.pinnedPriorities={};state.reminderPrefs={};state.deliveryFailures=[];state.savedReportViews={};
+ state.members=c.state.members;state.readReminders={};state.pinnedPriorities={};state.reminderPrefs={};state.deliveryFailures=[];state.savedReportViews={};state.notifications=[];state.calendarTokens=c.state.calendarTokens||{};state.revokedCalendarTokenHashes=c.state.revokedCalendarTokenHashes||[];state.bulkUndoRecords=[];
  // A restore must not change who a membership refers to, even when its directory is older.
  for(const m of state.members||[]){const current=c.state.people.find(p=>p.id===m.personId);if(current){state.people=state.people.filter(p=>p.id!==current.id);state.people.push(current)}}
  ensureOwner(state,c.user);state.activity.unshift({id:crypto.randomUUID(),at:new Date().toISOString(),text:'Owner restored workspace records from a recovery copy. Access permissions were preserved.',actor:c.user.name,actorId:c.user.id,section:'Access design'});

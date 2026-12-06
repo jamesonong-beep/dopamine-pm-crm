@@ -465,7 +465,8 @@ assert(clientPreview.documents.some(d=>d.id===briefDoc.id),'client preview shows
 assert(!clientPreview.documents.some(d=>d.id===internalDoc.id),'client preview hides internal document');
 
 // Approval linked to exact document version (v1); approving marks v1 approved; replacing URL bumps to v2 and clears Approved status!
-await act(owner,'approval',{projectId:permittedProject.id,documentId:briefDoc.id,name:'Approve Master Brief',reviewer:'Brand Manager',due:'2026-11-28',note:'Review v1 brief'});
+const briefTaskId=current.state.tasks.find(t=>t.projectId===permittedProject.id).id;
+await act(owner,'approval',{projectId:permittedProject.id,taskId:briefTaskId,documentId:briefDoc.id,name:'Approve Master Brief',reviewer:'Brand Manager',due:'2026-11-28',note:'Review v1 brief'});
 const docApproval=current.state.approvals.at(-1);
 assert.equal(docApproval.documentId,briefDoc.id);assert.equal(docApproval.documentVersion,1);assert.equal(docApproval.documentUrl,'https://files.example.test/brief-v1');
 await act(owner,'decision',{id:docApproval.id,status:'Approved',note:'Signed off v1'});
@@ -479,7 +480,7 @@ assert.equal(briefV2.status,'For Review','replacing URL downgrades Approved stat
 assert.equal(briefV2.approvedVersion,1,'historical approvedVersion stays v1');
 
 // Approval mutations inherit the linked document's access requirements.
-const v2Approval={projectId:permittedProject.id,documentId:briefDoc.id,name:'Review updated brief',reviewer:'Brand Manager',due:'2026-11-28',note:'Review v2'};
+const v2Approval={projectId:permittedProject.id,taskId:briefTaskId,documentId:briefDoc.id,name:'Review updated brief',reviewer:'Brand Manager',due:'2026-11-28',note:'Review v2'};
 await act(owner,'approval',v2Approval);
 const approvalV2Id=current.state.approvals.at(-1).id;
 const approvalDecision={id:approvalV2Id,status:'Approved',note:'Approved v2'};
@@ -847,6 +848,12 @@ console.log('PASS: customizable dropdown lists (add/cascade rename/remove), inli
 sqlite.exec('DELETE FROM request_limits');
 await act(owner,'supplier',{name:'Infinivan Fiber',service:'Connectivity',contact:'NOC Desk'});
 const dealSup=current.state.suppliers.at(-1);
+const supplierMatches=await (await searchApi.GET(searchReq(owner,'?q=Infinivan%20Fiber&type=supplier'))).json();
+assert.deepEqual(supplierMatches.results.map(item=>item.id),[dealSup.id],'global search indexes supplier records directly');
+await act(owner,'member',{personId:person.id,sections:['Projects'],canEdit:false,financials:false,scopeMode:'all'});
+const hiddenSuppliers=await (await searchApi.GET(searchReq(member,'?q=Infinivan%20Fiber&type=supplier'))).json();
+assert.equal(hiddenSuppliers.total,0,'supplier search preserves section permissions');
+
 await act(owner,'opportunity',{companyId:editCo1.id,brandId:editBr1.id,supplierId:dealSup.id,referredBy:'Marco Tan',name:'Multi-Site Fiber Rollout',owner:'Owner Test',hat:'Sales',siteCount:10,mrc:5000,otc:2000,value:0,nextAction:'Send site survey',nextActionDate:'2026-12-10'});
 const fiberDeal=current.state.opportunities.at(-1);
 assert.equal(fiberDeal.supplierId,dealSup.id);
@@ -895,6 +902,558 @@ await act(member,'task',{projectId:'',name:'Cannot assign standalone to owner',o
 await act(member,'task',{projectId:'',name:'Member standalone to-do',owner:'Member Test',supplierId:'',due:'2026-12-02',dependsOn:'',links:[]});
 const memberStandalone=current.state.tasks.find(t=>t.name==='Member standalone to-do');
 assert((await get(member)).state.tasks.some(t=>t.id===memberStandalone.id),'scoped member sees their own standalone My Day to-do');
+
+// Signed Happy WiFi deal, assigned delivery lead, and independent blockers.
+sqlite.exec('DELETE FROM request_limits');
+await act(owner,'member',{personId:person.id,sections:['My Day','Projects','CRM Pipeline','Waiting on','Approvals'],canEdit:true,financials:false,scopeMode:'selected',companyIds:[editCo1.id],brandIds:[],projectIds:[]});
+await act(owner,'opportunity',{name:'Happy WiFi – QA campaign',companyId:editCo1.id,brandId:editBr1.id,owner:owner.name,value:1000,nextAction:'Confirm media',deliveryScope:'Captive portal placement',deliveryStart:'2026-12-10'});
+const wifiDeal=current.state.opportunities.at(-1);
+const startDelivery={opportunityId:wifiDeal.id,leadId:person.id,templateId:'happy-wifi-kickoff'};
+await act(owner,'startDelivery',startDelivery,400);
+await act(owner,'dealStage',{id:wifiDeal.id,stage:'Contract Signed'});
+const revisionBeforeHandoff=current.revision;
+const launched=await act(owner,'startDelivery',startDelivery);
+const deliveryId=launched.createdId;
+const wifiProject=launched.state.projects.find(p=>p.id===deliveryId);
+assert.equal(wifiProject.opportunityId,wifiDeal.id);
+assert.equal(wifiProject.companyId,wifiDeal.companyId);
+assert.equal(wifiProject.brandId,wifiDeal.brandId);
+assert.equal(wifiProject.engagement,'Captive portal placement');
+assert.equal(wifiProject.start,'2026-12-10');
+assert.equal(wifiProject.due,'','missing dates stay blank');
+const retry=await api.POST(req(owner,'POST',{action:'startDelivery',values:startDelivery,revision:revisionBeforeHandoff}));
+assert.equal(retry.status,200);
+assert.equal((await retry.json()).createdId,deliveryId);
+assert.equal((await act(owner,'startDelivery',startDelivery)).createdId,deliveryId);
+assert.equal(current.state.projects.filter(p=>p.opportunityId===wifiDeal.id).length,1);
+const kickoff=current.state.tasks.filter(t=>t.projectId===deliveryId);
+assert.deepEqual(kickoff.map(t=>t.name),['Obtain creative approval','Confirm tracking access','Go live','Send first report']);
+assert(kickoff.every(t=>t.owner===member.name&&!t.due));
+await act(owner,'acceptDelivery',{id:deliveryId},403);
+await act(member,'acceptDelivery',{id:deliveryId});
+assert((await get(owner)).state.projects.find(p=>p.id===deliveryId).deliveryHandoff.acceptedAt);
+
+const blocked=kickoff[0];
+const opposite=kickoff[1];
+const approval={projectId:deliveryId,taskId:blocked.id,name:'Creative proof',reviewer:member.name,due:'2026-12-02',note:'Asset proof'};
+await act(owner,'approval',{...approval,taskId:undefined},400);
+await act(owner,'approval',{...approval,taskId:standaloneTask.id},400);
+await act(owner,'approval',approval);
+const creativeId=current.state.approvals.at(-1).id;
+await act(owner,'approval',{...approval,taskId:opposite.id,name:'Tracking plan',reviewer:owner.name});
+const otherApproval=current.state.approvals.at(-1).id;
+await act(owner,'waiting',{projectId:deliveryId,taskId:blocked.id,name:'Client files',person:'Client',owner:member.name,party:'Client',due:'2026-12-03',followup:'2026-12-03',impact:'Blocks launch'});
+const inputId=current.state.waiting.at(-1).id;
+await act(member,'taskStatus',{id:blocked.id,status:'Done'},400);
+await act(member,'decision',{id:creativeId,status:'Changes requested',note:'Replace the artwork'});
+await act(member,'taskStatus',{id:blocked.id,status:'Done'},400);
+await act(member,'revision',{id:creativeId,note:'Revised artwork'});
+await act(member,'decision',{id:creativeId,status:'Approved',note:'Approved revised artwork'});
+const decided=(await get(member)).state;
+assert.equal(decided.approvals.find(a=>a.id===creativeId).version,2);
+assert.equal(decided.approvals.find(a=>a.id===creativeId).note,'Approved revised artwork');
+assert.equal(decided.tasks.find(t=>t.id===blocked.id).status,blocked.status);
+assert.equal(decided.approvals.find(a=>a.id===otherApproval).status,'Pending');
+await act(member,'taskStatus',{id:blocked.id,status:'Done'},400);
+await act(member,'resolve',{id:inputId,resolution:'Files received'});
+await act(member,'taskStatus',{id:blocked.id,status:'Done'});
+await act(member,'taskStatus',{id:opposite.id,status:'Done'},400);
+
+await build({entryPoints:['lib/my-day.ts'],bundle:true,platform:'node',format:'esm',outfile:join(dir,'my-day.mjs')});
+const {myDayActions}=await import(join(dir,'my-day.mjs'));
+const filters={owner:'',hat:'',day:'2026-12-04',through:'2026-12-11',pinned:[]};
+const dayRows=myDayActions(decided,filters);
+assert.equal(dayRows.filter(row=>row.id===otherApproval).length,1);
+assert(!dayRows.some(row=>row.id===creativeId));
+assert(dayRows.findIndex(row=>row.id===inputId)<dayRows.findIndex(row=>row.id===blocked.id));
+assert(myDayActions(decided,{...filters,owner:member.name}).every(row=>row.owner===member.name));
+const deliveryBackup=await (await recovery.GET(recReq(owner,'GET',null,'?format=json'))).json();
+const deliveryPreview=await rec('preview',{backup:deliveryBackup});
+await rec('restore',{backup:deliveryBackup,checksum:deliveryPreview.checksum,confirm:'RESTORE WORKSPACE'});
+const restoredDelivery=(await get(owner)).state;
+assert.equal(restoredDelivery.opportunities.find(o=>o.id===wifiDeal.id).deliveryScope,'Captive portal placement');
+assert(restoredDelivery.projects.find(p=>p.id===deliveryId).deliveryHandoff.acceptedAt);
+assert.equal(restoredDelivery.approvals.find(a=>a.id===creativeId).taskId,blocked.id);
+console.log('PASS: Happy WiFi idempotent handoff and lead acceptance, My Day priority and approval de-duplication, independent blockers, and backup round-trip.');
+
+// === Phase 1 Regression Tests: Timeline, Required Owners, Notifications/@mentions, Quick Note, Workflow Rules, Accountability ===
+sqlite.exec('DELETE FROM request_limits');
+{
+ const p1State=(await get(owner)).state;
+ const p1Deal=p1State.opportunities.find(o=>o.id===wifiDeal.id);
+ const p1Project=p1State.projects.find(p=>p.id===deliveryId);
+ const p1Task=p1State.tasks.find(t=>t.projectId===deliveryId);
+ assert(p1Deal&&p1Project&&p1Task,'Phase 1 fixtures exist');
+
+ // 1. Timeline comment + @mention emits mention notification and appends to timelineEntries
+ await act(owner,'timelineComment',{targetType:'opportunity',targetId:p1Deal.id,text:`Checking launch scope with @${member.name}`});
+ const afterComment=(await get(owner)).state;
+ assert((afterComment.timelineEntries||[]).some(e=>e.targetType==='opportunity'&&e.targetId===p1Deal.id&&e.kind==='comment'&&e.mentions?.includes(member.name)),'timeline comment + mention saved');
+ assert((afterComment.notifications||[]).some(n=>n.eventType==='mention'&&n.recipient===member.name&&n.targetId===p1Deal.id),'mention notification emitted');
+
+ // 2. Required accountable owner blocks blank owner on deal, task, waiting, approval, touchpoint
+ await act(owner,'task',{projectId:p1Project.id,name:'Unowned task',owner:'',due:'2026-12-30',supplierId:'',dependsOn:''},400);
+ await act(owner,'waiting',{projectId:p1Project.id,taskId:p1Task.id,name:'Unowned wait',party:'Client',person:'Client',owner:'',due:'2026-12-30',followup:'2026-12-29',impact:'Blocks'},400);
+ await act(owner,'approval',{projectId:p1Project.id,taskId:p1Task.id,name:'Unowned approval',owner:'',reviewer:'Client',due:'2026-12-30',note:'Test'},400);
+
+ // 3. Assignment response (accept / decline / reassign with reason) + Assigned by
+ await act(owner,'task',{projectId:p1Project.id,name:'Phase1 Assigned Task',owner:member.name,due:'2026-12-28',supplierId:'',dependsOn:''});
+ const withAssigned=(await get(owner)).state;
+ const assignedTask=withAssigned.tasks.find(t=>t.name==='Phase1 Assigned Task');
+ assert(assignedTask?.assignment?.assignedBy===owner.name&&assignedTask.assignment.status==='pending','task tracks assignedBy and pending status');
+ await act(member,'assignmentRespond',{targetType:'task',targetId:assignedTask.id,decision:'decline',reason:''},400);
+ await act(member,'assignmentRespond',{targetType:'task',targetId:assignedTask.id,decision:'accept',reason:'Got it'});
+ const afterAccept=(await get(owner)).state;
+ assert.equal(afterAccept.tasks.find(t=>t.id===assignedTask.id)?.assignment?.status,'accepted','assignee accepted assignment');
+ await act(member,'assignmentRespond',{targetType:'task',targetId:assignedTask.id,decision:'accept',reason:'Re-accept'},400);
+ await act(member,'assignmentRespond',{targetType:'task',targetId:assignedTask.id,decision:'reassign',newOwner:owner.name,reason:'Needs owner review'});
+ const afterReassign=(await get(owner)).state;
+ assert.equal(afterReassign.tasks.find(t=>t.id===assignedTask.id)?.owner,owner.name,'reassigned owner updated');
+ assert.equal(afterReassign.tasks.find(t=>t.id===assignedTask.id)?.assignment?.assignedBy,member.name,'reassigned assignedBy tracked');
+
+ // 4. Quick Note: unlinked note appears in My Day as "Link this note"; line tags auto-create items with Undo (batch removal + idempotent + no dupes); trailing prepositions stripped; Link clears unlinked state
+ const qnRes=await act(owner,'quickNoteSave',{text:'Client sync call\n/todo Prepare revised proposal by 2026-12-10\n/sched Kickoff sync with Northstar on 2026-12-08 2pm\n/decision Add 2 mall locations\n/wait Final banner files +3d',createItems:true});
+ assert(qnRes.createdId,'Quick Note saved');
+ const afterQn=(await get(owner)).state;
+ const savedQn=(afterQn.quickNotes||[]).find(n=>n.id===qnRes.createdId);
+ assert(savedQn&&savedQn.createdItems.length===4,'Quick Note auto-created 4 tagged items');
+ const createdTodo=afterQn.tasks.find(t=>t.id===savedQn.createdItems.find(i=>i.kind==='task').id);
+ const createdMeeting=(afterQn.meetings||[]).find(m=>m.id===savedQn.createdItems.find(i=>i.kind==='meeting').id);
+ assert.equal(createdTodo?.name,'Prepare revised proposal','trailing preposition "by" stripped after date parsing');
+ assert.equal(createdMeeting?.title,'Kickoff sync with Northstar','trailing preposition "on" stripped after date parsing');
+ assert(savedQn.createdItems.some(i=>i.kind==='task'&&i.defaultedOwner===true),'Quick Note flagged defaulted owner');
+ // Re-saving same Quick Note with createItems:true must NOT duplicate items
+ const taskCountBeforeResave=afterQn.tasks.length;
+ await act(owner,'quickNoteSave',{id:qnRes.createdId,text:savedQn.text,createItems:true});
+ const afterResave=(await get(owner)).state;
+ assert.equal(afterResave.tasks.length,taskCountBeforeResave,'re-saving Quick Note does not duplicate created tasks');
+ // Undo removes ALL created items AND the Quick Note batch itself, and is idempotent on repeat calls
+ await act(owner,'quickNoteUndo',{id:qnRes.createdId});
+ const afterUndo=(await get(owner)).state;
+ assert(!(afterUndo.quickNotes||[]).some(n=>n.id===qnRes.createdId),'Quick Note undo removed the quick note batch');
+ assert(!afterUndo.tasks.some(t=>t.id===createdTodo.id),'Quick Note undo removed created task');
+ assert(!(afterUndo.meetings||[]).some(m=>m.id===createdMeeting.id),'Quick Note undo removed created meeting');
+ await act(owner,'quickNoteUndo',{id:qnRes.createdId}); // idempotent second call
+ // Separate unlinked note: appears in My Day as "Link this note", and quickNoteLink clears it from unlinked state
+ const qnLinkRes=await act(owner,'quickNoteSave',{text:'Unlinked meeting follow-up note',createItems:false});
+ const beforeLinkState=(await get(owner)).state;
+ const qnDayRows=myDayActions(beforeLinkState,{owner:owner.name,hat:'',day:'2026-12-04',through:'2026-12-31',pinned:[]});
+ assert(qnDayRows.some(r=>r.kind==='quickNote'&&r.id===qnLinkRes.createdId&&r.next==='Link this note'),'unlinked Quick Note appears in My Day');
+ await act(owner,'quickNoteLink',{id:qnLinkRes.createdId,link:{type:'project',id:p1Project.id}});
+ const afterLink=(await get(owner)).state;
+ assert.equal((afterLink.quickNotes||[]).find(n=>n.id===qnLinkRes.createdId)?.link?.id,p1Project.id,'Quick Note linked to project');
+ const afterLinkDayRows=myDayActions(afterLink,{owner:owner.name,hat:'',day:'2026-12-04',through:'2026-12-31',pinned:[]});
+ assert(!afterLinkDayRows.some(r=>r.kind==='quickNote'&&r.id===qnLinkRes.createdId),'linked Quick Note cleared from My Day unlinked rows');
+
+ // 5. Workflow rules editable by owner, denied to member; per-event email prefs saved
+ await act(member,'workflowRulesSave',{handoffReminderHours:12,handoffEscalateHours:36,overdueEscalateDays:3,approvalReminderDays:3,unlinkedNoteReminderHours:12,quietHoursStart:'21:00',quietHoursEnd:'07:00',timezone:'Asia/Manila',senderEmail:''},403);
+ await act(owner,'workflowRulesSave',{handoffReminderHours:24,handoffEscalateHours:48,overdueEscalateDays:2,approvalReminderDays:2,unlinkedNoteReminderHours:24,quietHoursStart:'20:00',quietHoursEnd:'08:00',timezone:'Asia/Manila',senderEmail:''});
+ await act(owner,'reminderPrefsSave',{inApp:true,email:true,dailyDigest:true,digestTime:'08:30',timezone:'Asia/Manila',events:{assignment:true,handoff:true,approval:true,blocker:true,overdue:true,mention:false}});
+ const afterRules=(await get(owner)).state;
+ assert.equal(afterRules.workflowRules.handoffEscalateHours,48,'workflow rules persisted');
+ assert.equal(afterRules.reminderPrefs[owner.id].events.mention,false,'per-event email pref persisted');
+
+ // 6. Permission isolation: restricted member does NOT see owner's unlinked Quick Notes or out-of-scope notifications
+ const unlinkedOwnerNote=await act(owner,'quickNoteSave',{text:'Owner private unlinked note',createItems:false});
+ const memberView=(await get(member)).state;
+ assert(!(memberView.quickNotes||[]).some(n=>n.id===unlinkedOwnerNote.createdId),'restricted member cannot see owner unlinked Quick Note');
+ assert((memberView.notifications||[]).every(n=>n.recipient.toLowerCase()===member.name.toLowerCase()),'member only receives own notifications');
+
+ // 7. Backup & restore round-trip preserves timelineEntries, quickNotes, workflowRules
+ const p1Backup=await (await recovery.GET(recReq(owner,'GET',null,'?format=json'))).json();
+ const p1Preview=await rec('preview',{backup:p1Backup});
+ await rec('restore',{backup:p1Backup,checksum:p1Preview.checksum,confirm:'RESTORE WORKSPACE'});
+ const p1Restored=(await get(owner)).state;
+ assert((p1Restored.timelineEntries||[]).some(e=>e.targetId===p1Deal.id&&e.kind==='comment'),'backup/restore preserves timelineEntries');
+ assert((p1Restored.quickNotes||[]).some(n=>n.id===qnLinkRes.createdId),'backup/restore preserves quickNotes');
+ assert.equal(p1Restored.workflowRules?.quietHoursStart,'20:00','backup/restore preserves workflowRules');
+ console.log('PASS: Phase 1 — record timelines & @mentions, required owners, assignment accept/decline/reassign, Quick Note tags/undo/idempotency/link/prepositions, editable workflow rules, permission isolation, and backup round-trip.');
+}
+
+// === Phase 2 Stage 1 Tests: URL deep-link round-trip & motion timing contract ===
+{
+ await build({entryPoints:['lib/url-state.ts'],bundle:true,platform:'node',format:'esm',outfile:join(dir,'url-state.mjs')});
+ await build({entryPoints:['lib/motion.ts'],bundle:true,platform:'node',format:'esm',outfile:join(dir,'motion.mjs')});
+ const {parseWorkspaceUrl,buildWorkspaceUrl}=await import(join(dir,'url-state.mjs'));
+ const {MOTION}=await import(join(dir,'motion.mjs'));
+ const url=buildWorkspaceUrl('/',{view:'My Day',tab:'waiting_on_me',record:{type:'approval',id:'a1'}});
+ const parsed=parseWorkspaceUrl(url.split('?')[1]||'',['My Day','CRM Pipeline','Projects']);
+ assert.equal(parsed.view,'My Day','URL view round-trip');
+ assert.equal(parsed.tab,'waiting_on_me','URL Ledger tab round-trip');
+ assert.deepEqual(parsed.record,{type:'approval',id:'a1'},'URL deep-link record round-trip');
+ const invalid=parseWorkspaceUrl('view=Unknown&tab=bad&record=evil:1',['My Day','Projects']);
+ assert.equal(invalid.view,undefined,'unknown view rejected');
+ assert.equal(invalid.tab,undefined,'unknown tab rejected');
+ assert.equal(invalid.record,undefined,'unknown record type rejected');
+ assert.equal(MOTION.instantMs,120,'instant feedback 120ms');
+ assert.equal(MOTION.rowMs,220,'row animation 220ms');
+ assert.equal(MOTION.panelMs,280,'panel slide 280ms');
+ assert.equal(MOTION.pageMs,320,'page cross-fade 320ms');
+ assert.equal(MOTION.reducedFadeMs,120,'reduced motion fade 120ms');
+ // Deal & Project drawer URL deep-link round-trips
+ const dealUrl=buildWorkspaceUrl('/',{view:'CRM Pipeline',record:{type:'deal',id:'o1'}});
+ assert.deepEqual(parseWorkspaceUrl(dealUrl.split('?')[1]||'',['CRM Pipeline','Projects']),{view:'CRM Pipeline',tab:undefined,record:{type:'deal',id:'o1'}},'Deal drawer URL round-trip');
+ const projUrl=buildWorkspaceUrl('/',{view:'Projects',record:{type:'project',id:'p1'}});
+ assert.deepEqual(parseWorkspaceUrl(projUrl.split('?')[1]||'',['CRM Pipeline','Projects']),{view:'Projects',tab:undefined,record:{type:'project',id:'p1'}},'Project drawer URL round-trip');
+ // Approve -> decisionUndo restores Pending status and re-blocks the linked task
+ const stBeforeUndo=(await get(owner)).state;
+ const undoProj=stBeforeUndo.projects.find(p=>p.id===deliveryId);
+ const undoTask=stBeforeUndo.tasks.find(t=>t.projectId===deliveryId&&t.status!=='Done');
+ assert(undoProj&&undoTask,'approval undo fixtures exist');
+ await act(owner,'approval',{projectId:undoProj.id,taskId:undoTask.id,name:'Undo Blocker Approval',owner:owner.name,reviewer:owner.name,due:'2026-12-28',note:'Original note'});
+ const stWithApp=(await get(owner)).state;
+ const undoApp=stWithApp.approvals.find(a=>a.name==='Undo Blocker Approval');
+ assert(undoApp,'approval created');
+ await act(owner,'decision',{id:undoApp.id,status:'Approved',note:'Approved from My Day'});
+ const stApproved=(await get(owner)).state;
+ assert.equal(stApproved.approvals.find(a=>a.id===undoApp.id)?.status,'Approved','approval marked Approved');
+ await act(owner,'decisionUndo',{id:undoApp.id,previousNote:'Original note'});
+ const stReverted=(await get(owner)).state;
+ assert.equal(stReverted.approvals.find(a=>a.id===undoApp.id)?.status,'Pending','decisionUndo restored Pending status');
+ assert.equal(stReverted.approvals.find(a=>a.id===undoApp.id)?.note,'Original note','decisionUndo restored previous note');
+ // Linked task is blocked again from being marked Done
+ await act(owner,'taskStatus',{id:undoTask.id,status:'Done'},400);
+ console.log('PASS: Phase 2 Stage 1 — URL deep-link routing (Ledger/Deal/Project), motion timing tokens, and Approve decisionUndo blocker restoration.');
+
+ // === Phase 2 Stage 2 Tests: Account Thread, Nudge, Saved Views + Backup Round-Trip ===
+ await build({entryPoints:['lib/account-thread.ts'],bundle:true,platform:'node',format:'esm',outfile:join(dir,'account-thread.mjs')});
+ const {buildAccountThread}=await import(join(dir,'account-thread.mjs'));
+ const acctUrl=buildWorkspaceUrl('/',{view:'CRM Pipeline',record:{type:'account',id:undoProj.companyId}});
+ assert.deepEqual(parseWorkspaceUrl(acctUrl.split('?')[1]||'',['CRM Pipeline']),{view:'CRM Pipeline',tab:undefined,record:{type:'account',id:undoProj.companyId}},'Account Thread URL deep-link round-trip');
+ const threadData=buildAccountThread((await get(owner)).state,undoProj.companyId,'2026-12-04');
+ assert(threadData&&threadData.stages.length===5,'Account Thread builds 5 milestone stages');
+ assert.equal(threadData.stages[0].status,'done','Deal signed stage done');
+ assert(threadData.nextStep&&['waiting','approval'].includes(threadData.nextStep.kind)&&threadData.nextStep.blocking,'Account Thread surfaces active blocker as next step');
+ await act(owner,'nudgeBlocker',{kind:'approval',id:undoApp.id});
+ const afterNudge=(await get(owner)).state;
+ const nudgeEntriesBefore=(afterNudge.timelineEntries||[]).filter(e=>e.targetType==='approval'&&e.targetId===undoApp.id&&e.text.includes('Nudged')).length;
+ const activityCountBefore=afterNudge.activity.length;
+ assert.equal(nudgeEntriesBefore,1,'nudgeBlocker appends one timeline entry');
+ // Item 1 regression: second Nudge within 1h cooldown is idempotent and writes NO duplicate timeline/activity entries
+ await act(owner,'nudgeBlocker',{kind:'approval',id:undoApp.id});
+ const afterSecondNudge=(await get(owner)).state;
+ const nudgeEntriesAfter=(afterSecondNudge.timelineEntries||[]).filter(e=>e.targetType==='approval'&&e.targetId===undoApp.id&&e.text.includes('Nudged')).length;
+ assert.equal(nudgeEntriesAfter,1,'repeat nudge within 1h cooldown writes no duplicate timeline entry');
+ assert.equal(afterSecondNudge.activity.length,activityCountBefore,'repeat nudge within 1h cooldown writes no duplicate activity entry');
+ // Item 3 regression: Waiting on followup snooze undo & resolve -> resolveUndo (idempotent)
+ await act(owner,'waiting',{projectId:undoProj.id,taskId:undoTask.id,name:'Stage2 Undo Waiting',party:'Client',person:'Ana Reyes',owner:owner.name,due:'2026-12-20',followup:'2026-12-18',impact:'Blocks launch'});
+ const waitBefore=(await get(owner)).state.waiting.find(w=>w.name==='Stage2 Undo Waiting'&&!w.resolved);
+ assert(waitBefore,'open waiting item exists for undo test');
+ const origFollowup=waitBefore.followup;
+ await act(owner,'followup',{id:waitBefore.id,followup:'2026-12-25'});
+ assert.equal((await get(owner)).state.waiting.find(w=>w.id===waitBefore.id)?.followup,'2026-12-25','followup snoozed');
+ await act(owner,'followup',{id:waitBefore.id,followup:origFollowup});
+ assert.equal((await get(owner)).state.waiting.find(w=>w.id===waitBefore.id)?.followup,origFollowup,'followup undo restored previous date');
+ await act(owner,'resolve',{id:waitBefore.id,resolution:'Received files'});
+ assert.equal((await get(owner)).state.waiting.find(w=>w.id===waitBefore.id)?.resolved,true,'waiting item resolved');
+ await act(owner,'resolveUndo',{id:waitBefore.id});
+ const afterResolveUndo=(await get(owner)).state.waiting.find(w=>w.id===waitBefore.id);
+ assert.equal(afterResolveUndo?.resolved,false,'resolveUndo restored open status');
+ assert.equal(afterResolveUndo?.resolution,'','resolveUndo cleared resolution evidence');
+ await act(owner,'resolveUndo',{id:waitBefore.id}); // idempotent repeat
+ // Saved views: save, rename/unpin, isolate per user, preserve across backup/restore, and delete
+ const svRes=await act(owner,'savedViewSave',{section:'CRM Pipeline',name:'My hot leads',pinned:true,filters:{owner:owner.name,missingNext:true}});
+ assert(svRes.createdId,'saved view created');
+ await act(owner,'savedViewSave',{id:svRes.createdId,section:'CRM Pipeline',name:'Hot leads renamed',pinned:false,filters:{owner:owner.name,missingNext:true}});
+ const ownerAfterSv=(await get(owner)).state;
+ const memberAfterSv=(await get(member)).state;
+ const updatedSv=(ownerAfterSv.savedFilterViews?.[owner.id]||[]).find(v=>v.id===svRes.createdId);
+ assert.equal(updatedSv?.name,'Hot leads renamed','saved view renamed');
+ assert.equal(updatedSv?.pinned,false,'saved view unpinned');
+ assert(!(memberAfterSv.savedFilterViews?.[member.id]||[]).some(v=>v.id===svRes.createdId),'member does not see owner saved view');
+ const svBackup=await (await recovery.GET(recReq(owner,'GET',null,'?format=json'))).json();
+ const svPreview=await rec('preview',{backup:svBackup});
+ await rec('restore',{backup:svBackup,checksum:svPreview.checksum,confirm:'RESTORE WORKSPACE'});
+ const svRestored=(await get(owner)).state;
+ assert((svRestored.savedFilterViews?.[owner.id]||[]).some(v=>v.id===svRes.createdId),'backup/restore preserves savedFilterViews');
+ await act(owner,'savedViewDelete',{id:svRes.createdId});
+ const afterSvDel=(await get(owner)).state;
+ assert(!(afterSvDel.savedFilterViews?.[owner.id]||[]).some(v=>v.id===svRes.createdId),'saved view deleted');
+ console.log('PASS: Phase 2 Stage 2 — Account Thread builder & URL deep-link, nudgeBlocker 1h cooldown, Waiting on followup/resolveUndo, Saved Views rename/pin/isolation & backup round-trip.');
+}
+
+// Phase 2 Stage 3: Bulk actions (+ grouped Undo + per-item scope check), CSV import (+ grouped Undo), Recurring tasks/touchpoints (+ backup round-trip), and Duplicate merge.
+{
+ sqlite.exec('DELETE FROM request_limits');
+ const s0=(await get(owner)).state;
+ const proj0=s0.projects[0];
+ assert(proj0,'project exists for Stage 3 tests');
+ // 1. Recurring task & touchpoint
+ await act(owner,'task',{projectId:proj0.id,name:'Weekly client check-in',owner:owner.name,hat:'Account management',supplierId:'',due:'2026-12-01',dependsOn:'',recurrence:'weekly'});
+ const recTask=(await get(owner)).state.tasks.find(t=>t.name==='Weekly client check-in'&&t.recurrence==='weekly');
+ assert(recTask,'recurring task created with recurrence=weekly');
+ await act(owner,'taskStatus',{id:recTask.id,status:'Done'});
+ const afterRecDone=(await get(owner)).state.tasks.filter(t=>t.name==='Weekly client check-in');
+ assert.equal(afterRecDone.length,2,'completing recurring task spawns next occurrence');
+ const spawnedTask=afterRecDone.find(t=>t.id!==recTask.id);
+ assert.equal(spawnedTask.due,'2026-12-08','weekly recurring task advances by 7 days');
+ assert.equal(spawnedTask.owner,owner.name,'recurring task keeps owner');
+ assert.equal(spawnedTask.recurrence,'weekly','spawned task keeps recurrence');
+
+ await act(owner,'touchpoint',{companyId:proj0.companyId,contactId:'',opportunityId:'',projectId:proj0.id,channel:'Email',summary:'Monthly account pulse',owner:owner.name,hat:'Account management',nextAction:'Send monthly pulse check',followup:'2026-12-05',recurrence:'monthly'});
+ const recTp=(await get(owner)).state.touchpoints.find(t=>t.nextAction==='Send monthly pulse check'&&!t.done);
+ assert.equal(recTp?.recurrence,'monthly','recurring touchpoint created');
+ await act(owner,'touchDone',{id:recTp.id});
+ const spawnedTp=(await get(owner)).state.touchpoints.find(t=>t.nextAction==='Send monthly pulse check'&&!t.done);
+ assert(spawnedTp,'completing recurring touchpoint spawns next occurrence');
+ assert.equal(spawnedTp.followup,'2027-01-05','monthly recurring touchpoint advances by 1 month');
+
+ // Backup/restore round-trip preserves recurrence metadata
+ const recBackup=await (await recovery.GET(recReq(owner,'GET',null,'?format=json'))).json();
+ const recPreview=await rec('preview',{backup:recBackup});
+ await rec('restore',{backup:recBackup,checksum:recPreview.checksum,confirm:'RESTORE WORKSPACE'});
+ const afterRecRestore=(await get(owner)).state;
+ assert.equal(afterRecRestore.tasks.find(t=>t.id===spawnedTask.id)?.recurrence,'weekly','backup/restore preserves task recurrence');
+ assert.equal(afterRecRestore.touchpoints.find(t=>t.id===spawnedTp.id)?.recurrence,'monthly','backup/restore preserves touchpoint recurrence');
+
+ // 2. Bulk update + per-item permission denial + grouped Undo
+ await act(owner,'task',{projectId:proj0.id,name:'Bulk Task A',owner:owner.name,hat:'General',supplierId:'',due:'2026-12-10',dependsOn:''});
+ await act(owner,'task',{projectId:proj0.id,name:'Bulk Task B',owner:owner.name,hat:'General',supplierId:'',due:'2026-12-12',dependsOn:''});
+ const sBulk=(await get(owner)).state;
+ const bulkA=sBulk.tasks.find(t=>t.name==='Bulk Task A');
+ const bulkB=sBulk.tasks.find(t=>t.name==='Bulk Task B');
+ const bulkRes=await act(owner,'bulkUpdate',{entity:'task',ids:[bulkA.id,bulkB.id],operation:'owner',owner:member.name});
+ assert(bulkRes.undoPayload,'bulkUpdate returns grouped undoPayload');
+ const sAfterBulk=(await get(owner)).state;
+ assert.equal(sAfterBulk.tasks.find(t=>t.id===bulkA.id)?.owner,member.name);
+ assert.equal(sAfterBulk.tasks.find(t=>t.id===bulkB.id)?.owner,member.name);
+ assert((sAfterBulk.timelineEntries||[]).some(e=>e.targetType==='task'&&e.targetId===bulkA.id&&e.text.includes('Bulk reassigned')),'bulkUpdate logs timeline on task A');
+ assert((sAfterBulk.timelineEntries||[]).some(e=>e.targetType==='task'&&e.targetId===bulkB.id&&e.text.includes('Bulk reassigned')),'bulkUpdate logs timeline on task B');
+ assert((sAfterBulk.notifications||[]).some(n=>n.recipient===member.name&&n.title.includes('2 tasks')),'bulkUpdate notifies new owner');
+ // Scoped member with no project access is denied bulkUpdate
+ await act(owner,'member',{personId:person.id,sections:['Projects'],canEdit:true,financials:false,scopeMode:'selected',companyIds:[],brandIds:[],projectIds:[]});
+ await act(member,'bulkUpdate',{entity:'task',ids:[bulkA.id],operation:'reschedule',dateMode:'+3d'},403);
+ // Grouped Undo restores both tasks
+ await act(owner,'bulkUndo',bulkRes.undoPayload);
+ const sAfterBulkUndo=(await get(owner)).state;
+ assert.equal(sAfterBulkUndo.tasks.find(t=>t.id===bulkA.id)?.owner,owner.name,'bulkUndo restores task A owner');
+ assert.equal(sAfterBulkUndo.tasks.find(t=>t.id===bulkB.id)?.owner,owner.name,'bulkUndo restores task B owner');
+
+ // 3. CSV import commit + default owner + timeline + grouped Undo + restricted member denied
+ const existingCo=sAfterBulkUndo.companies[0];
+ const existingCt=sAfterBulkUndo.contacts[0];
+ await act(member,'csvImportCommit',{entity:'contacts',rows:[{action:'create',data:{name:'Blocked CSV',company:existingCo.name}}]},403);
+ const csvRes=await act(owner,'csvImportCommit',{
+  entity:'contacts',
+  rows:[
+   {action:'create',data:{name:'CSV Imported Contact',company:existingCo.name,email:'csv.test@example.test',owner:''}},
+   ...(existingCt?[{action:'merge',targetId:existingCt.id,data:{name:existingCt.name,company:existingCo.name,title:'Updated via CSV'}}]:[]),
+   {action:'skip',data:{name:'Skipped Row',company:existingCo.name}}
+  ]
+ });
+ assert(csvRes.undoPayload,'csvImportCommit returns grouped undoPayload');
+ const sAfterCsv=(await get(owner)).state;
+ const importedCt=sAfterCsv.contacts.find(c=>c.name==='CSV Imported Contact');
+ assert(importedCt,'CSV contact created');
+ assert.equal(importedCt.owner,owner.name,'blank owner defaults to importer');
+ assert((sAfterCsv.timelineEntries||[]).some(e=>e.targetType==='contact'&&e.targetId===importedCt.id&&e.text==='imported from CSV'),'CSV import logs imported from CSV timeline entry');
+ assert(!sAfterCsv.contacts.some(c=>c.name==='Skipped Row'),'skipped CSV row not created');
+ await act(owner,'csvImportUndo',csvRes.undoPayload);
+ const sAfterCsvUndo=(await get(owner)).state;
+ assert(!sAfterCsvUndo.contacts.some(c=>c.name==='CSV Imported Contact'),'csvImportUndo removes created contacts');
+
+ // 4. Duplicate merge preserves history and fills blank fields
+ if(existingCt){
+  await act(owner,'mergeRecord',{kind:'contact',targetId:existingCt.id,incoming:{name:existingCt.name,phone:'0917-555-9999'}});
+  const afterMerge=(await get(owner)).state;
+  assert((afterMerge.timelineEntries||[]).some(e=>e.targetType==='contact'&&e.targetId===existingCt.id&&e.text.includes('Merged duplicate contact')),'mergeRecord appends timeline entry preserving history');
+ }
+ console.log('PASS: Phase 2 Stage 3 — Bulk actions (+ grouped Undo + scope checks), CSV import (+ default owner + timeline + grouped Undo), Recurring tasks/touchpoints (+ backup round-trip), and Duplicate merge.');
+}
+
+// Phase 2 Stage 4: Smoother multi-user saves, .ics Calendar sync + scope isolation + revocation, Offline Quick Note clientId idempotency, Stale deals, Win-back & 30d Renewal, and P3 company CSV timeline.
+{
+ sqlite.exec('DELETE FROM request_limits');
+ await build({entryPoints:['app/api/calendar/[token]/route.ts'],bundle:true,platform:'node',format:'esm',outfile:join(dir,'calendar-route.mjs'),plugins:[{name:'test-db',setup(b){b.onResolve({filter:/^cloudflare:workers$/},()=>({path:'db',namespace:'test'}));b.onLoad({filter:/.*/,namespace:'test'},()=>({contents:'export const env={DB:globalThis.__workspaceTestDB,PILOT_OWNER_EMAIL:"owner@example.test",PILOT_COOWNER_EMAIL:"pilot-start@example.test"};',loader:'js'}))}}]});
+ const calApi=await import(join(dir,'calendar-route.mjs'));
+ await build({entryPoints:['lib/stale-deals.ts'],bundle:true,platform:'node',format:'esm',outfile:join(dir,'stale-deals.mjs')});
+ const staleLib=await import(join(dir,'stale-deals.mjs'));
+ await build({entryPoints:['lib/win-back.ts'],bundle:true,platform:'node',format:'esm',outfile:join(dir,'win-back.mjs')});
+ const winBackLib=await import(join(dir,'win-back.mjs'));
+ await build({entryPoints:['lib/calendar-feed.ts'],bundle:true,platform:'node',format:'esm',outfile:join(dir,'calendar-feed.mjs')});
+ const calLib=await import(join(dir,'calendar-feed.mjs'));
+ await build({entryPoints:['lib/stage3-actions.ts'],bundle:true,platform:'node',format:'esm',outfile:join(dir,'stage3-actions.mjs'),plugins:[{name:'test-db',setup(b){b.onResolve({filter:/^cloudflare:workers$/},()=>({path:'db',namespace:'test'}));b.onLoad({filter:/.*/,namespace:'test'},()=>({contents:'export const env={DB:globalThis.__workspaceTestDB};',loader:'js'}))}}]});
+ const s3Lib=await import(join(dir,'stage3-actions.mjs'));
+ await build({entryPoints:['lib/my-day.ts'],bundle:true,platform:'node',format:'esm',outfile:join(dir,'my-day.mjs')});
+ const myDayLib=await import(join(dir,'my-day.mjs'));
+
+ // Give member full scope for multi-user save tests
+ await act(owner,'member',{personId:person.id,sections:['My Day','CRM Pipeline','Projects','Contacts','Touchpoints','Companies & brands','Calendar','Notifications'],canEdit:true,financials:false,scopeMode:'all'});
+ const baseSnap=await get(owner);
+ const co0=baseSnap.state.companies[0];
+ await act(owner,'opportunity',{companyId:co0.id,brandId:'',name:'Merge Deal A',owner:owner.name,value:100000,nextAction:'Initial A',nextActionDate:'2026-12-10'});
+ await act(owner,'opportunity',{companyId:co0.id,brandId:'',name:'Merge Deal B',owner:member.name,value:50000,nextAction:'Initial B',nextActionDate:'2026-12-11'});
+ const snap1=await get(owner);
+ const dealA=snap1.state.opportunities.find(o=>o.name==='Merge Deal A');
+ const dealB=snap1.state.opportunities.find(o=>o.name==='Merge Deal B');
+
+ // 1a. Two users editing DIFFERENT records from same revision -> both succeed!
+ const rDiff1=await api.POST(req(owner,'POST',{action:'dealStage',values:{id:dealA.id,stage:'Discovery'},revision:snap1.revision}));
+ assert.equal(rDiff1.status,200);
+ const rDiff2=await api.POST(req(member,'POST',{action:'dealStage',values:{id:dealB.id,stage:'Proposal Sent'},revision:snap1.revision}));
+ assert.equal(rDiff2.status,200,'concurrent edit on a different record merges cleanly');
+
+ // 1b. Two users editing SAME record, DIFFERENT fields -> merges cleanly!
+ const snap2=await get(owner);
+ const curA=snap2.state.opportunities.find(o=>o.id===dealA.id);
+ const rSameDiff1=await api.POST(req(owner,'POST',{action:'dealStage',values:{id:dealA.id,stage:'Negotiations'},revision:snap2.revision}));
+ assert.equal(rSameDiff1.status,200);
+ const rSameDiff2=await api.POST(req(member,'POST',{action:'dealEdit',values:{id:dealA.id,name:curA.name,owner:curA.owner,nextAction:'Updated by member',nextActionDate:curA.nextActionDate||''},baseValues:{name:curA.name,owner:curA.owner,nextAction:curA.nextAction,nextActionDate:curA.nextActionDate||''},revision:snap2.revision}));
+ assert.equal(rSameDiff2.status,200,'same record different fields merge cleanly');
+ const mergedA=(await get(owner)).state.opportunities.find(o=>o.id===dealA.id);
+ assert.equal(mergedA.stage,'Negotiations','kept owner stage change');
+ assert.equal(mergedA.nextAction,'Updated by member','kept member nextAction change');
+
+ // 1c. Two users editing SAME record, SAME field -> 409 conflict with actor & fields, Keep mine succeeds!
+ const snap3=await get(owner);
+ const curA3=snap3.state.opportunities.find(o=>o.id===dealA.id);
+ const rCol1=await api.POST(req(owner,'POST',{action:'dealEdit',values:{id:dealA.id,name:curA3.name,owner:curA3.owner,nextAction:'Owner edit',nextActionDate:curA3.nextActionDate||''},baseValues:{name:curA3.name,owner:curA3.owner,nextAction:curA3.nextAction,nextActionDate:curA3.nextActionDate||''},revision:snap3.revision}));
+ assert.equal(rCol1.status,200);
+ const rCol2=await api.POST(req(member,'POST',{action:'dealEdit',values:{id:dealA.id,name:curA3.name,owner:curA3.owner,nextAction:'Member conflicting edit',nextActionDate:curA3.nextActionDate||''},baseValues:{name:curA3.name,owner:curA3.owner,nextAction:curA3.nextAction,nextActionDate:curA3.nextActionDate||''},revision:snap3.revision}));
+ assert.equal(rCol2.status,409,'same-field collision returns 409');
+ const colBody=await rCol2.json();
+ assert(colBody.conflict&&colBody.conflict.fields.includes('nextAction'),'409 includes structured conflict metadata');
+ const rKeepMine=await api.POST(req(member,'POST',{action:'dealEdit',values:{id:dealA.id,name:curA3.name,owner:curA3.owner,nextAction:'Member conflicting edit',nextActionDate:curA3.nextActionDate||''},revision:colBody.conflict.currentRevision,forceOverwrite:true}));
+ assert.equal(rKeepMine.status,200,'Keep mine forceOverwrite succeeds');
+
+ // 1d. Simultaneous Quick Note + deal edit from same revision -> both succeed!
+ const snap4=await get(owner);
+ const rSim1=await api.POST(req(owner,'POST',{action:'dealStage',values:{id:dealB.id,stage:'Negotiations'},revision:snap4.revision}));
+ assert.equal(rSim1.status,200);
+ const rSim2=await api.POST(req(member,'POST',{action:'quickNoteSave',values:{clientId:'offline-cid-1',text:'Offline note /todo Follow up @Owner Test',createItems:true},revision:snap4.revision}));
+ assert.equal(rSim2.status,200,'simultaneous Quick Note + deal edit both succeed');
+ // Retry with same clientId is idempotent (no duplicate Quick Note)
+ const qnCountBefore=(await get(owner)).state.quickNotes.length;
+ await act(member,'quickNoteSave',{clientId:'offline-cid-1',text:'Offline note /todo Follow up @Owner Test',createItems:true});
+ assert.equal((await get(owner)).state.quickNotes.length,qnCountBefore,'clientId retry does not duplicate Quick Note');
+
+ // 2. Calendar sync: generate token, fetch .ics, verify scope isolation & no financials/confidentials, revoke -> 410
+ const calGenOwner=await act(owner,'calendarTokenGenerate',{});
+ assert(calGenOwner.calendarToken&&calGenOwner.calendarToken.length>=32,'owner calendar token generated');
+ const storedOwnerTok=calGenOwner.state.calendarTokens?.[owner.id];
+ assert(storedOwnerTok?.tokenHash&&storedOwnerTok.tokenHash!==calGenOwner.calendarToken,'calendar token is stored hashed, never plaintext');
+ const calGenMember=await act(member,'calendarTokenGenerate',{});
+ assert(calGenMember.calendarToken,'member calendar token generated');
+ const ownerFeedRes=await calApi.GET(new Request(`https://workspace.example.test/api/calendar/${calGenOwner.calendarToken}`),{params:Promise.resolve({token:calGenOwner.calendarToken})});
+ assert.equal(ownerFeedRes.status,200);
+ const ownerIcs=await ownerFeedRes.text();
+ assert(ownerIcs.includes('BEGIN:VCALENDAR')&&ownerIcs.includes('TZID:Asia/Manila')&&ownerIcs.includes('END:VCALENDAR'),'valid .ics feed in Asia/Manila');
+ assert(!ownerIcs.includes('100000'),'calendar feed never exposes financial values');
+ const memberFeedRes=await calApi.GET(new Request(`https://workspace.example.test/api/calendar/${calGenMember.calendarToken}`),{params:Promise.resolve({token:calGenMember.calendarToken})});
+ assert.equal(memberFeedRes.status,200);
+ const memberIcs=await memberFeedRes.text();
+ assert(!memberIcs.includes('Merge Deal A'),'member calendar feed excludes owner-only deal');
+ assert(memberIcs.includes('Merge Deal B'),'member calendar feed includes member-owned deal');
+ await act(member,'calendarTokenRevoke',{});
+ const revokedRes=await calApi.GET(new Request(`https://workspace.example.test/api/calendar/${calGenMember.calendarToken}`),{params:Promise.resolve({token:calGenMember.calendarToken})});
+ assert.equal(revokedRes.status,410,'revoked calendar token returns 410');
+
+ // 3. Stale deal flags, Win-back & Renewal prompts, Workflow rules, and P3 company CSV timeline
+ await act(owner,'workflowRulesSave',{handoffReminderHours:24,handoffEscalateHours:48,overdueEscalateDays:2,approvalReminderDays:2,unlinkedNoteReminderHours:24,quietHoursStart:'20:00',quietHoursEnd:'08:00',timezone:'Asia/Manila',senderEmail:'',staleWarnDays:7,staleFlagDays:14,winBackLeadDays:3,renewalPromptDays:30});
+ const staleState=(await get(owner)).state;
+ const stFuture=staleLib.computeDealStaleness(staleState,dealA,'2027-01-15');
+ assert.equal(stFuture.level,'stale','active deal >14d without activity is flagged stale');
+ await act(owner,'dealLost',{id:dealB.id,reason:'Budget deferred',retargetDate:'2026-12-10'});
+ const lostDealB=(await get(owner)).state.opportunities.find(o=>o.id===dealB.id);
+ assert.equal(staleLib.computeDealStaleness((await get(owner)).state,lostDealB,'2027-01-15').level,'fresh','lost deal is never flagged stale');
+ const wbPrompts=winBackLib.computeWinBackPrompts((await get(owner)).state,'2026-12-09');
+ assert(wbPrompts.some(p=>p.deal.id===dealB.id&&p.lostReason==='Budget deferred'),'win-back prompt surfaces within 3 days of retarget date');
+ await act(owner,'dealWinBackAction',{id:dealB.id,mode:'snooze30'});
+ assert.equal((await get(owner)).state.opportunities.find(o=>o.id===dealB.id)?.retargetDate,'2027-01-09','snooze30 advances retargetDate by 30 days');
+ await act(owner,'dealWinBackAction',{id:dealB.id,mode:'closeForGood'});
+ assert.equal((await get(owner)).state.opportunities.find(o=>o.id===dealB.id)?.closedForGood,true,'closeForGood suppresses future win-back prompts');
+
+ // P3 fix: company CSV import writes timelineEntries row
+ const coCsvRes=await act(owner,'csvImportCommit',{entity:'companies',rows:[{action:'create',data:{name:'CSV Timeline Corp',contact:'Test POC'}}]});
+ const afterCoCsv=(await get(owner)).state;
+ const csvCo=afterCoCsv.companies.find(c=>c.name==='CSV Timeline Corp');
+ assert(csvCo&&(afterCoCsv.timelineEntries||[]).some(e=>e.targetType==='company'&&e.targetId===csvCo.id&&e.text==='imported from CSV'),'company CSV import writes timelineEntries row');
+ await act(owner,'csvImportUndo',coCsvRes.undoPayload);
+
+ // Backup/restore round-trip preserves Stage 4 fields (hashed calendarTokens, workflowRules stale/win-back, closedForGood)
+ const s4Backup=await (await recovery.GET(recReq(owner,'GET',null,'?format=json'))).json();
+ const s4Prev=await rec('preview',{backup:s4Backup});
+ await rec('restore',{backup:s4Backup,checksum:s4Prev.checksum,confirm:'RESTORE WORKSPACE'});
+ const s4Restored=(await get(owner)).state;
+ assert.equal(s4Restored.calendarTokens?.[owner.id]?.tokenHash,storedOwnerTok.tokenHash,'backup/restore preserves current hashed calendar token');
+ assert.equal(s4Restored.workflowRules?.staleFlagDays,14,'backup/restore preserves stale/win-back workflow rules');
+ assert.equal(s4Restored.opportunities.find(o=>o.id===dealB.id)?.closedForGood,true,'backup/restore preserves closedForGood');
+
+ // Security & QA P1/P2 regressions:
+ // 1. Bad/never-issued token returns 404; revoked token returns 410 and stays revoked after restore
+ const badTokRes=await calApi.GET(new Request('https://dopamine.test/api/calendar/'+'a'.repeat(64)),{params:Promise.resolve({token:'a'.repeat(64)})});
+ assert.equal(badTokRes.status,404,'never-issued calendar token returns 404');
+ await act(owner,'calendarTokenRevoke',{});
+ const revRes=await calApi.GET(new Request(`https://dopamine.test/api/calendar/${calGenOwner.calendarToken}`),{params:Promise.resolve({token:calGenOwner.calendarToken})});
+ assert.equal(revRes.status,410,'revoked calendar token returns 410');
+ const s4Prev2=await rec('preview',{backup:s4Backup});
+ await rec('restore',{backup:s4Backup,checksum:s4Prev2.checksum,confirm:'RESTORE WORKSPACE'});
+ const afterRestoreRev=await calApi.GET(new Request(`https://dopamine.test/api/calendar/${calGenOwner.calendarToken}`),{params:Promise.resolve({token:calGenOwner.calendarToken})});
+ assert.equal(afterRestoreRev.status,410,'revoked calendar token stays 410 after restoring older backup');
+
+ // 2. Forged bulkUndo is rejected
+ await act(owner,'bulkUndo',{undoId:'forged-undo-id',entity:'task',snapshots:[],spawnedTaskIds:[]},400);
+
+ // 3. Unlinked /wait does not attach to first company
+ const unlinkedWaitRes=await act(owner,'quickNoteSave',{text:'/wait Client feedback tomorrow',createItems:true});
+ const unlinkedNote=(await get(owner)).state.quickNotes.find(n=>n.id===unlinkedWaitRes.createdId);
+ assert(unlinkedNote?.createdItems?.every(i=>i.kind!=='touchpoint'),'unlinked /wait does not create a touchpoint on an unrelated company');
+
+ // 4. winBackLeadDays: 0 persists
+ const curRules=(await get(owner)).state.workflowRules;
+ await act(owner,'workflowRulesSave',{...curRules,winBackLeadDays:0});
+ assert.equal((await get(owner)).state.workflowRules?.winBackLeadDays,0,'winBackLeadDays: 0 persists');
+ await act(owner,'workflowRulesSave',{...curRules,winBackLeadDays:3});
+
+ // 5. Bulk undo preserves spawned recurring task if any mutable field (e.g., hat/supplier/recurrence) changed
+ const firstProjId=(await get(owner)).state.projects[0]?.id||'';
+ await act(owner,'task',{projectId:firstProjId,name:'Recurring Spawn Guard',owner:owner.name,due:'2026-12-20',supplierId:'',dependsOn:'',recurrence:'weekly'});
+ const rSpawnTask=(await get(owner)).state.tasks.find(t=>t.name==='Recurring Spawn Guard');
+ const doneStatus=(await get(owner)).state.taskStatuses.find(st=>st.category==='done').name;
+ const bulkDoneRes=await act(owner,'bulkUpdate',{entity:'task',ids:[rSpawnTask.id],operation:'status',status:doneStatus});
+ const spawnedId=bulkDoneRes.undoPayload.spawnedTaskIds[0];
+ assert(spawnedId,'bulkUpdate spawned recurring task');
+ const spawnedRec=(await get(owner)).state.tasks.find(t=>t.id===spawnedId);
+ await act(owner,'taskEdit',{id:spawnedRec.id,name:spawnedRec.name,owner:spawnedRec.owner,hat:'Technical',supplierId:spawnedRec.supplierId,due:spawnedRec.due,dependsOn:spawnedRec.dependsOn,links:spawnedRec.links||[]});
+ await act(owner,'bulkUndo',bulkDoneRes.undoPayload);
+ assert((await get(owner)).state.tasks.some(t=>t.id===spawnedId),'bulkUndo preserves spawned task when a teammate edited hat');
+
+ // 5b. Bulk undo preserves spawned task when its stored snapshot is missing (fail closed)
+ const missingSnapState=JSON.parse(JSON.stringify((await get(owner)).state));
+ missingSnapState.bulkUndoRecords=[{id:'undo-missing-snap',actorId:owner.id,entity:'task',snapshots:[],afterValues:{},spawnedTaskIds:[spawnedId],spawnedTaskSnapshots:{},createdAt:'2026-12-05T00:00:00.000Z'}];
+ s3Lib.handleBulkUndo({s:missingSnapState,actor:owner.name,actorId:owner.id,now:'2026-12-05T00:01:00.000Z',today:'2026-12-05',uid:()=>'u1',canFinancials:true},{undoId:'undo-missing-snap',entity:'task',snapshots:[],spawnedTaskIds:[]});
+ assert(missingSnapState.tasks.some(t=>t.id===spawnedId),'bulkUndo preserves spawned task when stored snapshot is missing');
+
+ // 5c. Cross-account Quick Note save uses Dopamine People name (session.person) so My Day shows it after refresh
+ const mismatchedHeaderUser={...member,name:'Different ChatGPT Profile Name'};
+ const crossQnRes=await act(mismatchedHeaderUser,'quickNoteSave',{text:'QA TEST — second account',createItems:false});
+ const memberRefresh=await get(mismatchedHeaderUser);
+ const crossQn=memberRefresh.state.quickNotes.find(n=>n.id===crossQnRes.createdId);
+ assert(crossQn,'second account sees its saved Quick Note after refresh');
+ assert.equal(crossQn.writer,memberRefresh.session.person,'Quick Note writer matches session.person even when auth header name differs');
+ assert.equal(crossQn.writerId,person.id,'Quick Note stores stable writerId');
+ const memberMyDay=myDayLib.myDayActions(memberRefresh.state,{owner:memberRefresh.session.person,hat:'',day:'2026-12-05',through:'2026-12-12',pinned:[]});
+ assert(memberMyDay.some(r=>r.kind==='quickNote'&&r.id===crossQnRes.createdId),'second account My Day includes its Quick Note');
+
+ // 6. Calendar feed fails closed on missing personId when ownerId is set & separates duplicate-name owners
+ const dupState=JSON.parse(JSON.stringify((await get(owner)).state));
+ dupState.people=[
+  {id:'p-alex-1',name:'Alex Cruz',email:'alex1@test.local'},
+  {id:'p-alex-2',name:'Alex Cruz',email:'alex2@test.local'}
+ ];
+ dupState.tasks=[
+  {id:'t-alex-1',projectId:'',name:'Alex 1 Owned Task',owner:'Alex Cruz',ownerId:'p-alex-1',supplierId:'',due:'2026-12-10',status:'To do',dependsOn:''},
+  {id:'t-alex-2',projectId:'',name:'Alex 2 Owned Task',owner:'Alex Cruz',ownerId:'p-alex-2',supplierId:'',due:'2026-12-10',status:'To do',dependsOn:''},
+  {id:'t-alex-legacy',projectId:'',name:'Alex Legacy Task',owner:'Alex Cruz',supplierId:'',due:'2026-12-10',status:'To do',dependsOn:''}
+ ];
+ dupState.touchpoints=[];dupState.opportunities=[];dupState.meetings=[];
+ const icsAlex1=calLib.buildPersonalIcsFeed({state:dupState,personId:'p-alex-1',personName:'Alex Cruz',origin:'https://dopamine.test'});
+ assert(icsAlex1.includes('Alex 1 Owned Task')&&!icsAlex1.includes('Alex 2 Owned Task')&&!icsAlex1.includes('Alex Legacy Task'),'same-name calendar feed isolates by personId and excludes legacy duplicate-name records');
+ const icsNoId=calLib.buildPersonalIcsFeed({state:dupState,personName:'Alex Cruz',origin:'https://dopamine.test'});
+ assert(!icsNoId.includes('Alex 1 Owned Task')&&!icsNoId.includes('Alex Legacy Task'),'calendar feed without personId fails closed for ownerId and duplicate-name records');
+
+ console.log('PASS: Phase 2 Stage 4 — Smoother multi-user saves (diff records, diff fields, same-field 409 + Keep mine, simultaneous Quick Note), .ics Calendar feed (valid/scoped/revoked), Offline Quick Note clientId idempotency, Stale deals, Win-back, P3 company CSV timeline, and backup round-trip.');
+}
 
 // Recovery points are bounded; old daily copies are pruned without deleting audit history.
 sqlite.exec('DELETE FROM request_limits');

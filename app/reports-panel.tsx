@@ -5,6 +5,7 @@ import {hats,type ReportKey,type SavedReportView,type State,type ViewRole} from 
 import {buildReport,type ReportFilters} from '../lib/reports';
 import type {RetrospectiveEntry} from '../lib/workspace-links';
 import {RetrospectivesReportView} from './journey-review';
+import {MobileCollapsibleFilters} from './stage2-lists';
 
 type ExtendedReportKey=ReportKey|'retrospectives';
 const reportTabs:{key:ExtendedReportKey;label:string}[]=[
@@ -109,6 +110,7 @@ export default function ReportsPanel({
   </div>
 
   {activeReport==='retrospectives'?<RetrospectivesReportView state={state} today={today} retrospectives={retrospectives} onOpenDeal={onOpenDeal} onOpenProject={onOpenProject}/>:<>
+  <MobileCollapsibleFilters activeCount={Object.values(filters).filter(Boolean).length}>
   <div className="panel" style={{padding:'0.9rem 1.15rem',marginBottom:'0.85rem'}}>
    <div className="form-grid" style={{gridTemplateColumns:'repeat(auto-fit,minmax(145px,1fr))'}}>
     <label>From date<input type="date" value={filters.from||''} onChange={e=>setFilters(f=>({...f,from:e.target.value||undefined}))}/></label>
@@ -161,6 +163,7 @@ export default function ReportsPanel({
     </span>)}
    </div>}
   </div>
+  </MobileCollapsibleFilters>
 
   <div className="metrics">
    {report.metrics.map(m=><button
@@ -184,11 +187,12 @@ export default function ReportsPanel({
     </div>
     <small className="muted">As of {report.asOf}</small>
    </div>
-   <div className="column-tools">
-    <span>Drag any column edge to resize (or focus an edge and use ← / →). Scroll sideways for more columns.</span>
-    <button type="button" onClick={resetCols}>Reset Columns</button>
-   </div>
-   <div className="table-wrap delivery-scroll">
+   <div className="stage2-desktop-only">
+    <div className="column-tools">
+     <span>Drag any column edge to resize (or focus an edge and use ← / →). Scroll sideways for more columns.</span>
+     <button type="button" onClick={resetCols}>Reset Columns</button>
+    </div>
+    <div className="table-wrap delivery-scroll">
     <table className="delivery-table" style={{width:tableCols.reduce((sum,c)=>sum+getColWidth(c.key),0)}}>
      <colgroup>
       {tableCols.map(c=><col key={c.key} style={{width:getColWidth(c.key)}}/>)}
@@ -229,6 +233,38 @@ export default function ReportsPanel({
      </tbody>
     </table>
     {!filteredRows.length&&<div className="empty">No permitted records match these report filters.</div>}
+    </div>
+   </div>
+   <div className="stage2-mobile-only">
+    <div className="stage2-list">
+     {filteredRows.map((row,idx)=>{
+      const first=report.columns[0];
+      const second=report.columns[1];
+      const rest=report.columns.slice(2,5);
+      return (
+       <div key={String(row._id||idx)} className="ledger-row">
+        <div className="ledger-row-main">
+         <b>{first?String(row[first.key]??'—'):'Record'}</b>
+         <small>
+          {[second?`${second.label}: ${row[second.key]??'—'}`:'',...rest.map(c=>`${c.label}: ${row[c.key]??'—'}`)].filter(Boolean).join(' · ')}
+         </small>
+        </div>
+        {activeReport==='delivery'&&(
+         <div className="stage2-row-actions">
+          <button type="button" className="ledger-btn" onClick={()=>onOpenProject(String(row._id))}>Open</button>
+          <button type="button" className="ledger-btn p" onClick={()=>onOpenClientReport(String(row._id))}>Status</button>
+         </div>
+        )}
+        {activeReport==='pipeline'&&(
+         <div className="stage2-row-actions">
+          <button type="button" className="ledger-btn" onClick={()=>onOpenDeal(String(row._id))}>Details</button>
+         </div>
+        )}
+       </div>
+      );
+     })}
+     {!filteredRows.length&&<div className="empty">No permitted records match these report filters.</div>}
+    </div>
    </div>
   </section>
   </>}

@@ -597,6 +597,7 @@ export type Meeting={
  startTime:string;
  endTime:string;
  owner:string;
+ ownerId?:string;
  hat?:string;
  attendees:string[];
  locationOrLink?:string;

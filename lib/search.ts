@@ -2,7 +2,7 @@ import {effectiveDealValue,type State} from './model';
 import {docLinkName,linkName,taskLinks} from './workspace-links';
 
 export const searchRecordTypes=[
- 'company','brand','contact','opportunity','project','task','touchpoint','waiting','approval','note','document'
+ 'company','brand','contact','supplier','opportunity','project','task','touchpoint','waiting','approval','note','document'
 ] as const;
 export type SearchRecordType=(typeof searchRecordTypes)[number];
 
@@ -90,6 +90,14 @@ export function searchWorkspace(
    snippet:clip([c.title,typeLabel,c.email,c.phone].filter(Boolean).join(' · ')||'CRM contact'),
    owner:c.owner,companyId:c.companyId,brandId:c.brandId||undefined,section:'Contacts',badge:c.warmth||'Unrated',
    haystack:`${c.name} ${c.title} ${c.email} ${c.phone} ${cn} ${bn} ${c.owner} ${typeLabel}`.toLowerCase()
+  });
+ }
+
+ for(const supplier of s.suppliers){
+  items.push({
+   type:'supplier',id:supplier.id,title:supplier.name,subtitle:supplier.service||'Supplier',
+   snippet:clip(supplier.contact),section:'Suppliers',
+   haystack:`${supplier.name} ${supplier.service||''} ${supplier.contact||''}`.toLowerCase()
   });
  }
 
